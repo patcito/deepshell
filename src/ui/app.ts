@@ -7,11 +7,22 @@ import {
   saveApiKey,
 } from "../auth/index.ts"
 import {
+  addWorkspace,
   listConfiguredMcpServers,
   listInstalledPlugins,
+  listWorkspaces,
+  removeWorkspace,
+  resolveWorkspaceTarget,
   toggleMcpEnabled,
   togglePluginEnabled,
 } from "../config/index.ts"
+import {
+  buildPromptContentBlocks,
+  detectPastedFilePaths,
+  loadAttachmentFromPath,
+  readSystemClipboard,
+  type PendingAttachment,
+} from "../input/index.ts"
 import type { HarnessClientLike } from "../client/index.ts"
 import type {
   ApprovalOutcome,
@@ -192,21 +203,34 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
 
   bindClient(activeClient)
 
-  const sendQueryToRuntime = async (text: string, recordUserEntry: boolean): Promise<void> => {
+  const sendQueryToRuntime = async (
+    text: string,
+    recordUserEntry: boolean,
+    attachments: readonly PendingAttachment[] = [],
+  ): Promise<void> => {
     if (state.connection !== "ready") {
       dispatch({ type: "system_notice", level: "warn", text: "Runtime is not ready yet." })
       return
     }
-    lastPromptSummary = text
+    const displayText =
+      attachments.length > 0
+        ? [
+            ...attachments.map((a) => `[📎 ${a.name}]`),
+            ...(text ? [text] : []),
+          ].join(" ")
+        : text
+    lastPromptSummary = displayText
     if (recordUserEntry) {
       dispatch({
         type: "user_submitted",
         id: `usr_${randomUUID().slice(0, 8)}`,
-        text,
+        text: displayText,
       })
     }
     try {
-      const res = await activeClient.query(state.sessionId, text)
+      const payload =
+        attachments.length > 0 ? buildPromptContentBlocks(text, attachments) : text
+      const res = await activeClient.query(state.sessionId, payload)
       if (res.kind === "command" && res.execution.result.text) {
         dispatch({
           type: "system_notice",
@@ -299,6 +323,34 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       detail: `${s.enabled ? "enabled" : "disabled"} · ${s.transport} · ${s.target} (${s.source})`,
       status: s.enabled ? "enabled" : "disabled",
     }))
+  }
+
+  const buildWorkspaceDrawerItems = async (): Promise<BelowPromptDrawerItem[]> => {
+    const workspaces = await listWorkspaces({ dshHome: options.dshHome })
+    return workspaces.map((w) => ({
+      value: w.path,
+      label: w.title,
+      detail: `${w.path}${w.exists ? "" : " (missing)"}${w.sessionCount > 0 ? ` · ${w.sessionCount} sessions` : ""}`,
+      status: w.path === state.cwd ? "active" : w.exists ? "enabled" : "disabled",
+    }))
+  }
+
+  const switchWorkspaceDirectory = async (dirPath: string, title?: string): Promise<void> => {
+    try {
+      const nextCwd = await activeClient.setWorkingDirectory(state.sessionId, dirPath)
+      dispatch({ type: "set_cwd", cwd: nextCwd })
+      dispatch({
+        type: "system_notice",
+        level: "info",
+        text: title ? `Switched workspace to ${title} (${nextCwd})` : `Switched workspace to ${nextCwd}`,
+      })
+    } catch (error) {
+      dispatch({
+        type: "system_notice",
+        level: "error",
+        text: `Failed to switch workspace: ${error instanceof Error ? error.message : String(error)}`,
+      })
+    }
   }
 
   const handleSlashCommand = async (raw: string): Promise<boolean> => {
@@ -397,6 +449,98 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
         })
         return true
       }
+
+      case "workspace": {
+        if (cmd.action === "list") {
+          const items = await buildWorkspaceDrawerItems()
+          const activeIdx = Math.max(0, items.findIndex((i) => i.status === "active"))
+          dispatch({
+            type: "set_drawer",
+            drawer: {
+              kind: "workspaces",
+              title: "Workspaces",
+              subtitle: "~/.dsh/storages/workspace.json",
+              items,
+              filter: "",
+              selectedIndex: activeIdx,
+              emptyMessage: "(no workspaces registered — use /workspace add <path>)",
+              hint: "↑↓ move · enter switch · type to filter · /workspace add <path> · esc close",
+            },
+          })
+          return true
+        }
+        if (cmd.action === "add" && cmd.target) {
+          try {
+            const added = await addWorkspace(cmd.target, {
+              title: cmd.title,
+              dshHome: options.dshHome,
+              cwd: state.cwd,
+            })
+            await switchWorkspaceDirectory(added.path, added.title)
+          } catch (error) {
+            dispatch({
+              type: "system_notice",
+              level: "error",
+              text: `Failed to add workspace: ${error instanceof Error ? error.message : String(error)}`,
+            })
+          }
+          return true
+        }
+        if (cmd.action === "remove" && cmd.target) {
+          try {
+            const removed = await removeWorkspace(cmd.target, {
+              dshHome: options.dshHome,
+              cwd: state.cwd,
+            })
+            dispatch({
+              type: "system_notice",
+              level: "info",
+              text: `Removed workspace ${removed.title} (${removed.path}). Files on disk were not modified.`,
+            })
+          } catch (error) {
+            dispatch({
+              type: "system_notice",
+              level: "error",
+              text: `Failed to remove workspace: ${error instanceof Error ? error.message : String(error)}`,
+            })
+          }
+          return true
+        }
+        if (cmd.target) {
+          const resolved = await resolveWorkspaceTarget(cmd.target, {
+            dshHome: options.dshHome,
+            cwd: state.cwd,
+          })
+          await switchWorkspaceDirectory(resolved.path, resolved.title)
+        }
+        return true
+      }
+
+      case "attach": {
+        if (!cmd.path) {
+          dispatch({
+            type: "system_notice",
+            level: "warn",
+            text: "Usage: /attach <path> (or press Ctrl+V / drag & drop a file)",
+          })
+          return true
+        }
+        try {
+          const att = await loadAttachmentFromPath(cmd.path, state.cwd)
+          dispatch({ type: "add_attachments", attachments: [att] })
+        } catch (error) {
+          dispatch({
+            type: "system_notice",
+            level: "error",
+            text: `Failed to attach file: ${error instanceof Error ? error.message : String(error)}`,
+          })
+        }
+        return true
+      }
+
+      case "detach":
+        dispatch({ type: "clear_attachments" })
+        return true
 
       case "mode": {
         if (!cmd.target || cmd.target.trim().toLowerCase() === "list") {
@@ -628,11 +772,12 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
     getState: () => state,
     setDraft: (value) => dispatch({ type: "set_draft", value }),
     submitInput: (value) => {
-      dispatch({ type: "record_history", value })
+      const queuedAttachments = state.pendingAttachments
+      if (value) dispatch({ type: "record_history", value })
       dispatch({ type: "set_draft", value: "" })
       void (async () => {
-        if (await handleSlashCommand(value)) return
-        await sendQueryToRuntime(value, true)
+        if (value && queuedAttachments.length === 0 && (await handleSlashCommand(value))) return
+        await sendQueryToRuntime(value, true, queuedAttachments)
       })()
     },
     resolveApproval: (id: string, outcome: ApprovalOutcome) => {
@@ -850,6 +995,12 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
             return
           }
 
+          case "workspaces": {
+            dispatch({ type: "set_drawer", drawer: null })
+            await switchWorkspaceDirectory(item.value, item.label)
+            return
+          }
+
           case "models": {
             dispatch({ type: "set_drawer", drawer: null })
             const preset = MODEL_PRESETS.find((p) => p.value === item.value)
@@ -880,6 +1031,40 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
             return
           }
         }
+      })()
+    },
+    pasteFromClipboard: () => {
+      void (async () => {
+        const res = await readSystemClipboard(state.cwd)
+        if (res.kind === "attachments") {
+          dispatch({ type: "add_attachments", attachments: res.attachments })
+          return
+        }
+        if (res.kind === "text") {
+          dispatch({ type: "set_draft", value: `${state.draft}${res.text}` })
+          return
+        }
+        dispatch({
+          type: "set_status_message",
+          message: "Clipboard is empty (or wl-paste/xclip/pbpaste unavailable)",
+        })
+      })()
+    },
+    handleBracketedPaste: (pastedText: string, previousDraft: string) => {
+      void (async () => {
+        const paths = await detectPastedFilePaths(pastedText, state.cwd)
+        if (paths.length === 0) return
+        const attachments: PendingAttachment[] = []
+        for (const p of paths) {
+          try {
+            attachments.push(await loadAttachmentFromPath(p, state.cwd))
+          } catch {
+            // ignore unreadable
+          }
+        }
+        if (attachments.length === 0) return
+        dispatch({ type: "set_draft", value: previousDraft })
+        dispatch({ type: "add_attachments", attachments })
       })()
     },
     toggleThinking: () => dispatch({ type: "toggle_thinking" }),

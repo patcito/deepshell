@@ -63,6 +63,7 @@ node src/index.ts --session <session-id> --resume
 --bin <path>           Path to dsh executable (or set DSH_BIN; auto-discovers ~/.local/share/dsh/...)
 --profile <name>       dsh profile to boot (default: sdk)
 --cwd <dir>            Working directory for the session (default: current directory)
+--workspace <name|dir> Start in a registered workspace (by name, id, or path)
 --provider <id>        LLM provider route (default: deepseek-account, or deepseek-official if DEEPSEEK_API_KEY is set)
 --model <name>         Model id (default: deepseek-flash)
 --session <id>         Explicit session id to use or resume
@@ -81,6 +82,7 @@ node src/index.ts --session <session-id> --resume
 | `Shift+Enter` | Insert newline in prompt input |
 | `/` + `↑`/`↓`/`Tab`/`Enter` | Live slash-command autocomplete popup above the prompt |
 | `↑` / `↓` | Walk backward/forward through prompt & command history (restores unsent draft) |
+| `Ctrl+V` / Drag & Drop | Paste clipboard images, files, videos, PDFs (as attachment chips) or plain text |
 | `Alt+M` | Cycle permission mode (`workspace-write` → `read-only` → `danger-full-access`) |
 | `Ctrl+T` | Toggle reasoning/thinking blocks |
 | `Ctrl+O` | Toggle tool-call cards |
@@ -100,7 +102,9 @@ node src/index.ts --session <session-id> --resume
 | `/plugin [list\|install <pkg>]` | Manage plugins via `dsh`'s `plugin_manager` tool |
 | `/mcp [list]` | Inspect MCP servers loaded from `~/.dsh` |
 | `/new` | Start a new session |
-| `/sessions` | Open the session switcher modal |
+| `/sessions` | Open searchable below-prompt sessions picker |
+| `/workspace [add\|remove\|path]` | Open searchable below-prompt workspaces picker (`~/.dsh/storages/workspace.json`), switch, add, or remove |
+| `/attach <path>` / `/detach` | Attach an image, video, PDF, or file to the next prompt / clear pending attachments |
 | `/toggle-thinking` | Show or hide reasoning blocks |
 | `/toggle-tools` | Show or hide tool-call cards |
 | `/cwd [path]` | Show or update the session working directory via `session/working-directory/{get,set}` |

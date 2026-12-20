@@ -466,4 +466,40 @@ describe("vercel-labs/tui view & interactions", () => {
     ctx.app.press("down")
     assert.equal(ctx.getState().draft, "wip")
   })
+
+  it("renders attachment chips bar above prompt and clears on submit", () => {
+    const ctx = setupUiTest()
+    ctx.setState(
+      reduceState(ctx.getState(), {
+        type: "add_attachments",
+        attachments: [
+          {
+            id: "a1",
+            kind: "image",
+            name: "screenshot.png",
+            mimeType: "image/png",
+            sizeBytes: 42_000,
+            dataBase64: "AAAA",
+          },
+          {
+            id: "a2",
+            kind: "file",
+            name: "report.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 1_500_000,
+            path: "/tmp/report.pdf",
+          },
+        ],
+      }),
+    )
+
+    const withChips = ctx.app.screen().join("\n")
+    assert.match(withChips, /screenshot\.png/)
+    assert.match(withChips, /report\.pdf/)
+    assert.match(withChips, /\/detach/)
+
+    ctx.app.type("Inspect these")
+    ctx.app.press("enter")
+    assert.equal(ctx.getState().pendingAttachments.length, 0)
+  })
 })

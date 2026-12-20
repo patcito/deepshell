@@ -160,6 +160,20 @@ describe("state reducer", () => {
       assert.equal(asst.text, "Everything passed!")
     }
 
+    // Turn end computes real duration and tok/s telemetry
+    state = reduceState(state, {
+      type: "notification",
+      notification: {
+        method: "session.event",
+        params: {
+          sessionId: "sess-1",
+          event: { type: "turn/end", seq: 6, time: 3002, data: { turn: 1, reason: { kind: "completed" } } },
+        },
+      },
+    })
+    assert.equal(state.lastTurnDurationMs, 2000)
+    assert.equal(state.lastTokPerSec, 25)
+
     // Collapse toggles & approval queue
     state = reduceState(state, { type: "toggle_thinking" })
     assert.equal(state.showThinking, false)

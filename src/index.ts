@@ -9,6 +9,7 @@ import {
   SubprocessHarnessClient,
   type HarnessClientLike,
 } from "./client/index.ts"
+import { resolveWorkspaceTarget } from "./config/index.ts"
 import { startTuiApp } from "./ui/index.ts"
 
 export const VERSION = "0.1.0"
@@ -23,6 +24,7 @@ export interface CliOptions {
   token?: string
   profile: string
   cwd: string
+  workspace?: string
   provider: string
   model: string
   session?: string
@@ -46,6 +48,7 @@ export function formatHelp(): string {
     "  --bin <path>           Path to dsh executable (or set DSH_BIN; auto-discovers ~/.local/share/dsh/...)",
     "  --profile <name>       dsh profile to boot (default: sdk)",
     "  --cwd <dir>            Working directory for the session (default: current directory)",
+    "  --workspace <name|dir> Start in a registered workspace (by name, id, or path)",
     "  --provider <id>        LLM provider route (default: deepseek-account, or deepseek-official if DEEPSEEK_API_KEY is set)",
     "  --model <name>         Model id (default: deepseek-flash)",
     "  --session <id>         Explicit session id to use or resume",
@@ -132,6 +135,10 @@ export function parseCliArgs(
         break
       case "--cwd":
         opts.cwd = resolve(cwd, nextValue("--cwd", i))
+        i += 1
+        break
+      case "--workspace":
+        opts.workspace = nextValue("--workspace", i)
         i += 1
         break
       case "--provider":
@@ -255,6 +262,14 @@ export async function main(): Promise<void> {
   if (options.version) {
     console.log(VERSION)
     return
+  }
+
+  if (options.workspace) {
+    const resolvedWs = await resolveWorkspaceTarget(options.workspace, {
+      dshHome: options.dshHome,
+      cwd: options.cwd,
+    })
+    options.cwd = resolvedWs.path
   }
 
   const { client, clientFactory, connectionMode, startupNotice } = await resolveClient(options)

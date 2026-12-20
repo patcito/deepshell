@@ -5,6 +5,7 @@ import {
   Dialog,
   drawBox,
   drawLines,
+  fill,
   type Frame,
   type Key,
   type Line,
@@ -21,6 +22,7 @@ import {
   wrap,
 } from "tui"
 import { maskSecret } from "../auth/index.ts"
+import { formatBytes } from "../input/index.ts"
 import type { ApprovalOutcome, SdkUserQuestionResult } from "../protocol/index.ts"
 import {
   filterDrawerItems,
@@ -142,6 +144,8 @@ export interface TuiController {
   setDrawerFilter(filter: string): void
   moveDrawerSelection(delta: -1 | 1): void
   activateDrawerItem(drawer: BelowPromptDrawer, item: BelowPromptDrawerItem): void
+  pasteFromClipboard?(): void
+  handleBracketedPaste?(pastedText: string, previousDraft: string): void
   toggleThinking(): void
   toggleTools(): void
   quit(): void
@@ -160,6 +164,23 @@ function shortId(id: string, max = 14): string {
 function compactArgs(raw: string, maxWidth: number): string {
   const oneLine = raw.replace(/\s+/g, " ").trim()
   return truncate(oneLine, Math.max(12, maxWidth))
+}
+
+function extractPastedSlice(previous: string, next: string): string {
+  if (!previous) return next
+  let prefix = 0
+  while (prefix < previous.length && prefix < next.length && previous[prefix] === next[prefix]) {
+    prefix += 1
+  }
+  let suffix = 0
+  while (
+    suffix < previous.length - prefix &&
+    suffix < next.length - prefix &&
+    previous[previous.length - 1 - suffix] === next[next.length - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+  return next.slice(prefix, next.length - suffix)
 }
 
 export function createKeyHandler(controller: TuiController): (key: Key, frame: Frame) => boolean {
@@ -255,6 +276,11 @@ export function createKeyHandler(controller: TuiController): (key: Key, frame: F
       return true
     }
 
+    if (matchesShortcut(key, "ctrl+v")) {
+      controller.pasteFromClipboard?.()
+      return true
+    }
+
     return false
   }
 }
@@ -283,6 +309,9 @@ export function createView(controller: TuiController): (frame: Frame) => void {
     const now = frame.time
 
     const muted = frame.styles.style({ fg: COLORS.muted })
+    const keyBright = frame.styles.style({ fg: COLORS.keyBright, bold: true })
+    const raisedSurface = frame.styles.style({ bg: COLORS.raised })
+    const raisedCaret = frame.styles.style({ fg: COLORS.accent, bg: COLORS.raised, bold: true })
     const accent = frame.styles.style({ fg: COLORS.accent, bold: true })
     const accentSoft = frame.styles.style({ fg: COLORS.accentSoft })
     const highlightStyle = frame.styles.style(frame.theme.highlight)
@@ -313,18 +342,30 @@ export function createView(controller: TuiController): (frame: Frame) => void {
       {
         id: "prompt-input",
         label: "Prompt",
+        style: { bg: COLORS.raised },
         value: state.draft,
         placeholder: hasModal
           ? "Respond to the active dialog..."
           : "Ask DeepSeek Harness anything · /help for commands",
         onValueChange: (value, details) => {
+          const previousDraft = state.draft
           if (details.reason !== "imperative") {
             historyCursor = -1
           }
           controller.setDraft(value)
+          if (details.reason === "paste" && controller.handleBracketedPaste) {
+            const pasted = extractPastedSlice(previousDraft, value)
+            if (pasted) {
+              controller.handleBracketedPaste(pasted, previousDraft)
+            }
+          }
         },
         onKey: (key) => {
           if (hasModal) return false
+          if (matchesShortcut(key, "ctrl+v")) {
+            controller.pasteFromClipboard?.()
+            return true
+          }
           const plain = !key.ctrl && !key.alt && !key.shift
           if (!plain) return false
           const history = state.inputHistory
@@ -371,7 +412,7 @@ export function createView(controller: TuiController): (frame: Frame) => void {
         onSubmit: (value) => {
           if (hasModal) return
           const trimmed = value.trim()
-          if (!trimmed) return
+          if (!trimmed && state.pendingAttachments.length === 0) return
           historyCursor = -1
           historySavedDraft = ""
           controller.submitInput(trimmed)
@@ -379,7 +420,8 @@ export function createView(controller: TuiController): (frame: Frame) => void {
       },
       (root) => {
         textareaApi = root.api
-        const inputRows = Math.min(5, Math.max(1, root.api.rows(Math.max(10, contentCols - 2))))
+        const inputRows = Math.min(5, Math.max(1, root.api.rows(Math.max(10, contentCols - 6))))
+        const promptCardRows = inputRows + 2 // 1-row top & bottom vertical padding inside raised card
         const maxDrawerItems = 7
         const filteredDrawerItems = state.drawer ? filterDrawerItems(state.drawer) : []
         const drawerVisibleItems = state.drawer
@@ -388,19 +430,17 @@ export function createView(controller: TuiController): (frame: Frame) => void {
         // 1 title/search header + visible items + optional 1 hint row
         const drawerRows = state.drawer
           ? Math.min(
-              Math.max(0, frame.rect.rows - inputRows - 6),
+              Math.max(0, frame.rect.rows - promptCardRows - 6),
               1 + drawerVisibleItems + (state.drawer.hint ? 1 : 0),
             )
           : 0
-        const [header, transcript, rule, inputArea, drawerArea, footer] = split(frame.rect, "rows", [
-          2,
-          -1,
-          1,
-          inputRows,
-          drawerRows,
-          1,
-        ])
-        if (!header || !transcript || !rule || !inputArea || !drawerArea || !footer) return
+        const attachRows = state.pendingAttachments.length > 0 ? 1 : 0
+        const [header, transcript, attachBar, promptCard, drawerArea, footer] = split(
+          frame.rect,
+          "rows",
+          [2, -1, attachRows, promptCardRows, drawerRows, 1],
+        )
+        if (!header || !transcript || !attachBar || !promptCard || !drawerArea || !footer) return
 
         // ── Header Bar ──────────────────────────────────────────────────────
         let hx = text(frame, 2, header.y, "◆ dsh-tui", accent)
@@ -444,17 +484,32 @@ export function createView(controller: TuiController): (frame: Frame) => void {
         const subHeader = truncate(`cwd: ${state.cwd}`, contentCols)
         text(frame, 2, header.y + 1, subHeader, muted)
 
-        // ── Divider + Prompt Input (drawn before ScrollArea so input gets initial focus) ──
-        text(frame, 0, rule.y, "─".repeat(totalCols), muted)
-        text(frame, 2, inputArea.y, "❯", accent)
+        // ── Attachment Chips Bar (above divider when files/images queued) ───
+        if (attachRows > 0 && state.pendingAttachments.length > 0) {
+          const chips = state.pendingAttachments
+            .map((a) => `📎 ${a.name} (${formatBytes(a.sizeBytes)})`)
+            .join("  ")
+          const barText = truncate(`${chips}  · /detach to clear`, contentCols)
+          text(frame, 2, attachBar.y, barText, accentSoft)
+        }
+
+        // ── Raised Padded Prompt Card (drawn before ScrollArea so input gets initial focus) ──
+        const cardRect = {
+          x: 2,
+          y: promptCard.y,
+          columns: Math.max(16, totalCols - 4),
+          rows: promptCardRows,
+        }
+        fill(frame.cells, cardRect, raisedSurface)
+        text(frame, cardRect.x + 2, cardRect.y + 1, "›", raisedCaret)
         Textarea.Field(root, {
-          x: 4,
-          y: inputArea.y,
-          columns: Math.max(10, contentCols - 2),
+          x: cardRect.x + 4,
+          y: cardRect.y + 1,
+          columns: Math.max(10, cardRect.columns - 6),
           rows: inputRows,
         })
 
-        // ── Slash-Command Autocomplete Popup (above input box) ──────────────
+        // ── Slash-Command Autocomplete Popup (above prompt card) ────────────
         if (state.draft !== autocompleteDismissedDraft && autocompleteDismissedDraft !== null) {
           autocompleteDismissedDraft = null
         }
@@ -469,13 +524,17 @@ export function createView(controller: TuiController): (frame: Frame) => void {
         if (acMatches.length > 0 && autocompleteIndex >= acMatches.length) {
           autocompleteIndex = 0
         }
-        const showAutocomplete = acMatches.length > 0 && rule.y >= 5
-        const visibleCount = Math.min(MAX_AUTOCOMPLETE_ROWS, acMatches.length, Math.max(1, rule.y - 4))
+        const showAutocomplete = acMatches.length > 0 && promptCard.y >= 5
+        const visibleCount = Math.min(
+          MAX_AUTOCOMPLETE_ROWS,
+          acMatches.length,
+          Math.max(1, promptCard.y - 4),
+        )
         const popupRows = visibleCount + 2 // top + bottom border
         const popupWidth = Math.min(72, totalCols - 4)
         const popupRect = {
           x: 2,
-          y: Math.max(2, rule.y - popupRows),
+          y: Math.max(2, promptCard.y - popupRows),
           columns: popupWidth,
           rows: popupRows,
         }
@@ -897,17 +956,56 @@ export function createView(controller: TuiController): (frame: Frame) => void {
             }),
         )
 
-        // ── Footer Status / Hints ───────────────────────────────────────────
+        // ── Two-Tone Telemetry Footer ───────────────────────────────────────
+        let fx = 2
         if (state.sessionStatus === "running") {
-          const x = text(frame, 2, footer.y, `${spin} Running`, accent)
-          const hint = ` · ctrl+t thinking:${state.showThinking ? "on" : "off"} · ctrl+o tools:${state.showTools ? "on" : "off"} · ctrl+c quit`
-          text(frame, x, footer.y, truncate(hint, Math.max(0, totalCols - x - 2)), muted)
+          fx = text(frame, fx, footer.y, `${spin} Running`, accent)
+          const elapsedSec =
+            state.turnStartedAtMs !== null
+              ? `${Math.max(0, (Date.now() - state.turnStartedAtMs) / 1000).toFixed(1)}s`
+              : ""
+          if (elapsedSec) {
+            fx = text(frame, fx + 2, footer.y, elapsedSec, muted)
+          }
+          fx = text(frame, fx + 2, footer.y, "ctrl-c", keyBright)
+          fx = text(frame, fx + 1, footer.y, "quit", muted)
         } else if (state.statusMessage) {
-          text(frame, 2, footer.y, truncate(state.statusMessage, contentCols), muted)
+          fx = text(frame, fx, footer.y, truncate(state.statusMessage, Math.max(16, totalCols - 28)), muted)
         } else {
-          const hint =
-            "enter send · alt+m mode · ctrl+t thinking · ctrl+o tools · /help · ctrl+c quit"
-          text(frame, 2, footer.y, truncate(hint, contentCols), muted)
+          const pairs: readonly [string, string][] = [
+            ["enter", "send"],
+            ["alt-m", "mode"],
+            ["ctrl-v", "paste"],
+            ["ctrl-c", "quit"],
+          ]
+          for (const [k, label] of pairs) {
+            if (fx + k.length + label.length + 3 > totalCols - 24) break
+            fx = text(frame, fx, footer.y, k, keyBright)
+            fx = text(frame, fx + 1, footer.y, label, muted)
+            fx += 2
+          }
+        }
+
+        // Right-aligned live telemetry: tokens · tok/s · elapsed · fps
+        const telemetryParts: string[] = []
+        if (state.tokens.total > 0) {
+          telemetryParts.push(`${state.tokens.total} tokens`)
+        }
+        if (state.lastTokPerSec !== null && state.lastTokPerSec > 0) {
+          telemetryParts.push(`${state.lastTokPerSec.toFixed(1)} tok/s`)
+        }
+        if (state.lastTurnDurationMs !== null) {
+          telemetryParts.push(`${(state.lastTurnDurationMs / 1000).toFixed(1)}s`)
+        }
+        if (frame.fps > 0 && frame.time > 500) {
+          telemetryParts.push(`${Math.min(60, Math.round(frame.fps))} fps`)
+        }
+        if (telemetryParts.length > 0) {
+          const telemetryStr = telemetryParts.join(" · ")
+          const tx = totalCols - telemetryStr.length - 2
+          if (tx > fx + 2) {
+            text(frame, tx, footer.y, telemetryStr, muted)
+          }
         }
 
         // ── Approval Request Modal ──────────────────────────────────────────

@@ -58,6 +58,10 @@ export function createInitialState(options: InitialStateOptions): TuiState {
     ],
     entries: [],
     tokens: { input: 0, output: 0, cacheRead: 0, reasoning: 0, total: 0 },
+    turnStartedAtMs: null,
+    activeTurnOutputTokens: 0,
+    lastTurnDurationMs: null,
+    lastTokPerSec: null,
     showThinking: true,
     showTools: true,
     pendingApprovals: [],
@@ -67,6 +71,7 @@ export function createInitialState(options: InitialStateOptions): TuiState {
     modelDialogOpen: false,
     loginDialog: { open: false },
     drawer: null,
+    pendingAttachments: [],
     inputHistory: [],
     draft: "",
     statusMessage: null,
@@ -106,6 +111,27 @@ export function parseLocalSlashCommand(raw: string): LocalSlashCommand | null {
       return arg.toLowerCase() === "list"
         ? { kind: "sessions", listOnly: true }
         : { kind: "sessions" }
+    case "/workspace":
+    case "/workspaces": {
+      if (!arg || arg.toLowerCase() === "list") {
+        return { kind: "workspace", action: "list" }
+      }
+      const subParts = arg.split(/\s+/)
+      const sub = subParts[0]?.toLowerCase()
+      if (sub === "add" && subParts.length >= 2) {
+        const target = subParts[1]!
+        const title = subParts.slice(2).join(" ").trim()
+        return { kind: "workspace", action: "add", target, ...(title ? { title } : {}) }
+      }
+      if ((sub === "remove" || sub === "rm" || sub === "delete") && subParts.length >= 2) {
+        return { kind: "workspace", action: "remove", target: subParts.slice(1).join(" ").trim() }
+      }
+      return { kind: "workspace", action: "switch", target: arg }
+    }
+    case "/attach":
+      return { kind: "attach", ...(arg ? { path: arg } : {}) }
+    case "/detach":
+      return { kind: "detach" }
     case "/mode":
       return { kind: "mode", ...(arg ? { target: arg } : {}) }
     case "/permission":
@@ -209,6 +235,8 @@ function reduceSessionEvent(state: TuiState, sessionId: string, event: SessionEv
       return {
         ...state,
         sessionStatus: "running",
+        turnStartedAtMs: event.time,
+        activeTurnOutputTokens: 0,
         sessions: bumpSessionTurn(state.sessions, sessionId),
       }
     }
@@ -224,9 +252,20 @@ function reduceSessionEvent(state: TuiState, sessionId: string, event: SessionEv
       } else if (reason?.kind === "max-tokens") {
         entries.push(makeSystemEntry("warn", "Turn reached max output tokens.", event.time))
       }
+      const durationMs =
+        state.turnStartedAtMs !== null
+          ? Math.max(1, event.time - state.turnStartedAtMs)
+          : state.lastTurnDurationMs
+      const tokPerSec =
+        durationMs !== null && state.activeTurnOutputTokens > 0
+          ? Number(((state.activeTurnOutputTokens / durationMs) * 1000).toFixed(1))
+          : state.lastTokPerSec
       return {
         ...state,
         entries,
+        turnStartedAtMs: null,
+        lastTurnDurationMs: durationMs,
+        lastTokPerSec: tokPerSec,
       }
     }
 
@@ -356,12 +395,15 @@ function reduceSessionEvent(state: TuiState, sessionId: string, event: SessionEv
       const text = extractTextFromBlocks(content)
       const reasoning = extractReasoningFromBlocks(content)
       const tokens = addTokenUsage(state.tokens, data?.usage)
+      const activeTurnOutputTokens =
+        state.activeTurnOutputTokens + (data?.usage?.outputTokens ?? 0)
       if (!text && !reasoning) {
-        return { ...state, tokens }
+        return { ...state, tokens, activeTurnOutputTokens }
       }
       return {
         ...state,
         tokens,
+        activeTurnOutputTokens,
         entries: [
           ...state.entries,
           {
@@ -485,6 +527,7 @@ export function reduceState(state: TuiState, action: TuiAction): TuiState {
         ...state,
         draft: "",
         drawer: null,
+        pendingAttachments: [],
         inputHistory: nextHistory,
         entries: [
           ...state.entries,
@@ -735,6 +778,23 @@ export function reduceState(state: TuiState, action: TuiAction): TuiState {
         },
       }
     }
+
+    case "add_attachments": {
+      if (action.attachments.length === 0) return state
+      const next = [...state.pendingAttachments, ...action.attachments]
+      return {
+        ...state,
+        pendingAttachments: next,
+        statusMessage: `Attached ${action.attachments.map((a) => a.name).join(", ")} (${next.length} total)`,
+      }
+    }
+
+    case "clear_attachments":
+      return {
+        ...state,
+        pendingAttachments: [],
+        statusMessage: "Cleared pending attachments",
+      }
 
     case "set_permission_mode":
       return {

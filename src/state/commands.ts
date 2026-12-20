@@ -41,6 +41,14 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     category: "tui",
   },
   {
+    name: "/workspace",
+    usage: "[add|remove|path]",
+    description: "List, switch, add, or remove workspaces",
+    category: "tui",
+    expectsArgs: true,
+    requiresArgs: false,
+  },
+  {
     name: "/new",
     description: "Start a new session",
     category: "tui",
@@ -100,6 +108,19 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     description: "Show or change session working directory",
     category: "tui",
     expectsArgs: true,
+  },
+  {
+    name: "/attach",
+    usage: "<path>",
+    description: "Attach an image, video, PDF, or file to the next prompt",
+    category: "tui",
+    expectsArgs: true,
+    requiresArgs: true,
+  },
+  {
+    name: "/detach",
+    description: "Clear pending attachments",
+    category: "tui",
   },
   {
     name: "/toggle-thinking",

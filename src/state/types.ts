@@ -1,3 +1,4 @@
+import type { PendingAttachment } from "../input/index.ts"
 import type {
   ApprovalOutcome,
   ApprovalRequestParams,
@@ -93,7 +94,14 @@ export type LoginDialogState =
       readonly error?: string
     }
 
-export type DrawerKind = "plugins" | "mcp" | "sessions" | "models" | "modes" | "help"
+export type DrawerKind =
+  | "plugins"
+  | "mcp"
+  | "sessions"
+  | "workspaces"
+  | "models"
+  | "modes"
+  | "help"
 
 export interface BelowPromptDrawerItem {
   readonly value: string
@@ -128,6 +136,10 @@ export interface TuiState {
   readonly sessions: readonly SessionSummary[]
   readonly entries: readonly TranscriptEntry[]
   readonly tokens: TokenTotals
+  readonly turnStartedAtMs: number | null
+  readonly activeTurnOutputTokens: number
+  readonly lastTurnDurationMs: number | null
+  readonly lastTokPerSec: number | null
   readonly showThinking: boolean
   readonly showTools: boolean
   readonly pendingApprovals: readonly PendingApproval[]
@@ -137,6 +149,7 @@ export interface TuiState {
   readonly modelDialogOpen: boolean
   readonly loginDialog: LoginDialogState
   readonly drawer: BelowPromptDrawer | null
+  readonly pendingAttachments: readonly PendingAttachment[]
   readonly inputHistory: readonly string[]
   readonly draft: string
   readonly statusMessage: string | null
@@ -169,6 +182,8 @@ export type TuiAction =
   | { type: "drawer_set_filter"; filter: string }
   | { type: "drawer_move"; delta: -1 | 1 }
   | { type: "drawer_update_items"; items: readonly BelowPromptDrawerItem[]; subtitle?: string }
+  | { type: "add_attachments"; attachments: readonly PendingAttachment[] }
+  | { type: "clear_attachments" }
   | { type: "set_permission_mode"; mode: PermissionMode }
   | { type: "set_plan_mode"; active: boolean }
   | { type: "set_model"; provider: string; model: string }
@@ -181,6 +196,14 @@ export type LocalSlashCommand =
   | { kind: "login"; target?: "account" | "api-key" }
   | { kind: "new" }
   | { kind: "sessions"; listOnly?: boolean }
+  | {
+      kind: "workspace"
+      action: "list" | "add" | "remove" | "switch"
+      target?: string
+      title?: string
+    }
+  | { kind: "attach"; path?: string }
+  | { kind: "detach" }
   | { kind: "mode"; target?: string }
   | { kind: "permission"; target?: string }
   | { kind: "model"; target?: string }
