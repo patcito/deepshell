@@ -235,7 +235,7 @@ async function resolveClient(options: CliOptions): Promise<{
   }
 }
 
-async function main(): Promise<void> {
+export async function main(): Promise<void> {
   process.title = "dsh-tui"
 
   let options: CliOptions
@@ -275,9 +275,7 @@ async function main(): Promise<void> {
 
 const isMain =
   process.argv[1] !== undefined &&
-  (process.argv[1].endsWith("/index.ts") ||
-    process.argv[1].endsWith("\\index.ts") ||
-    process.argv[1].endsWith("dsh-tui"))
+  (process.argv[1].endsWith("/index.ts") || process.argv[1].endsWith("\\index.ts"))
 
 if (isMain) {
   void main()

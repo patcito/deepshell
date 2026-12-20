@@ -8,11 +8,11 @@
     "node": ">=24.0.0"
   },
   "bin": {
-    "dsh-tui": "./src/index.ts"
+    "dsh-tui": "./bin/dsh-tui.ts"
   },
   "scripts": {
-    "start": "node src/index.ts",
-    "demo": "node src/index.ts --mock",
+    "start": "node bin/dsh-tui.ts",
+    "demo": "node bin/dsh-tui.ts --mock",
     "test": "node --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
