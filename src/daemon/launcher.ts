@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process"
-import { unlink } from "node:fs/promises"
 import { createConnection } from "node:net"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -59,13 +58,6 @@ export async function ensureDaemonRunning(
   const socketPath = options.socketPath ?? resolveDaemonSocketPath(options.dshHome)
   if (await isDaemonReachable(socketPath)) {
     return { socketPath, started: false }
-  }
-
-  // Clean up any stale socket file left by an earlier crash
-  try {
-    await unlink(socketPath)
-  } catch {
-    // ignore
   }
 
   const entryPath =

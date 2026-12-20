@@ -10,14 +10,18 @@ import type {
   UserQuestionHandler,
 } from "../src/client/index.ts"
 import {
+  DaemonAlreadyRunningError,
   DshTuiDaemonServer,
   ensureDaemonRunning,
+  getRunningDaemonStatus,
   isDaemonReachable,
   SocketHarnessClient,
   stopRunningDaemon,
 } from "../src/daemon/index.ts"
 import { parseCliArgs, resolveClient } from "../src/index.ts"
 import type {
+  ApprovalRequestParams,
+  ApprovalRequestResult,
   HarnessNotification,
   InitializeParams,
   InitializeResult,
@@ -27,6 +31,7 @@ import type {
 
 class ControlledFakeClient implements HarnessClientLike {
   readonly notifications = new Set<NotificationListener>()
+  approvalHandler: ApprovalRequestHandler | undefined
   closed = false
   initCount = 0
   lastInit: InitializeParams | undefined
@@ -36,11 +41,20 @@ class ControlledFakeClient implements HarnessClientLike {
     for (const l of this.notifications) l(notification)
   }
 
+  requestApproval(params: ApprovalRequestParams): Promise<ApprovalRequestResult> {
+    if (!this.approvalHandler) {
+      return Promise.resolve({ outcome: "rejected" })
+    }
+    return this.approvalHandler(params)
+  }
+
   onNotification(listener: NotificationListener): () => void {
     this.notifications.add(listener)
     return () => this.notifications.delete(listener)
   }
-  onApprovalRequest(_handler: ApprovalRequestHandler): void {}
+  onApprovalRequest(handler: ApprovalRequestHandler): void {
+    this.approvalHandler = handler
+  }
   onUserQuestion(_handler: UserQuestionHandler): void {}
   onStderr(_listener: (line: string) => void): () => void {
     return () => {}
@@ -233,5 +247,87 @@ describe("DshTuiDaemonServer + SocketHarnessClient", () => {
     assert.equal(parseCliArgs(["daemon", "status"], "/tmp", {}).daemonAction, "status")
     assert.equal(parseCliArgs(["daemon", "stop"], "/tmp", {}).daemonAction, "stop")
     assert.equal(parseCliArgs(["daemon"], "/tmp", {}).daemonAction, "status")
+  })
+
+  it("holds pending approval/request across status probes and delivers it only to an approval-capable TUI", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "dsh-tui-appr-test-"))
+    const socketPath = join(dir, "daemon.sock")
+    const fake = new ControlledFakeClient()
+    const daemon = new DshTuiDaemonServer({ socketPath, client: fake })
+    await daemon.start()
+
+    try {
+      let resolved: ApprovalRequestResult | undefined
+      const approvalPromise = fake
+        .requestApproval({ sessionId: "s1", toolName: "bash", reason: "run tests" })
+        .then((res) => {
+          resolved = res
+          return res
+        })
+
+      // One-shot reachability probe & daemon status query MUST NOT reject the held approval!
+      assert.equal(await isDaemonReachable(socketPath), true)
+      const status = await getRunningDaemonStatus({ socketPath })
+      assert.ok(status !== null)
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(resolved, undefined)
+
+      // Now attach an interactive client with approvalRequests: true
+      const tuiClient = new SocketHarnessClient(socketPath)
+      const received: ApprovalRequestParams[] = []
+      tuiClient.onApprovalRequest(async (params) => {
+        received.push(params)
+        return { outcome: "allowed-once" }
+      })
+      await tuiClient.initialize({
+        cwd: dir,
+        provider: "deepseek-account",
+        model: "deepseek-flash",
+        approvalRequests: true,
+      })
+
+      const finalResult = await approvalPromise
+      assert.equal(finalResult.outcome, "allowed-once")
+      assert.equal(received.length, 1)
+      assert.equal(received[0]?.toolName, "bash")
+      await tuiClient.close()
+    } finally {
+      await daemon.stop()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("refuses to unlink or overwrite a live daemon socket or a non-socket file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "dsh-tui-race-test-"))
+    const socketPath = join(dir, "daemon.sock")
+    const regularFile = join(dir, "not-a-socket")
+    await writeFile(regularFile, "keep-me", "utf8")
+
+    const fake1 = new ControlledFakeClient()
+    const daemon1 = new DshTuiDaemonServer({ socketPath, client: fake1 })
+    await daemon1.start()
+
+    try {
+      // Second daemon targeting the same live socket MUST throw DaemonAlreadyRunningError
+      const fake2 = new ControlledFakeClient()
+      const daemon2 = new DshTuiDaemonServer({ socketPath, client: fake2 })
+      await assert.rejects(() => daemon2.start(), DaemonAlreadyRunningError)
+      await daemon2.stop()
+
+      // First daemon MUST still be alive and reachable
+      assert.equal(await isDaemonReachable(socketPath), true)
+      assert.equal(fake1.closed, false)
+
+      // Targeting a regular file MUST refuse and preserve the file
+      const fake3 = new ControlledFakeClient()
+      const daemon3 = new DshTuiDaemonServer({ socketPath: regularFile, client: fake3 })
+      await assert.rejects(() => daemon3.start(), /non-socket file/i)
+      await daemon3.stop()
+      const { readFile } = await import("node:fs/promises")
+      assert.equal(await readFile(regularFile, "utf8"), "keep-me")
+    } finally {
+      await daemon1.stop()
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

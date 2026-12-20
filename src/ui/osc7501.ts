@@ -125,7 +125,13 @@ export function createOscStatusEmitter(options?: {
   const app = options?.app ?? "dsh-tui"
   const enabled = options?.enabled ?? Boolean(process.stdout.isTTY)
   const write = options?.write ?? ((seq: string) => {
-    process.stdout.write(seq)
+    if (process.stdout.writable && !process.stdout.destroyed) {
+      try {
+        process.stdout.write(seq)
+      } catch {
+        // Ignore broken pipe / closed stdout during abrupt terminal teardown
+      }
+    }
   })
   let notifSeq = 0
 

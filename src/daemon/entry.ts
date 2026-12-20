@@ -2,7 +2,7 @@
 import { resolve } from "node:path"
 import { resolveDshBinary, SubprocessHarnessClient } from "../client/index.ts"
 import { resolveDaemonSocketPath } from "./launcher.ts"
-import { DshTuiDaemonServer } from "./server.ts"
+import { DaemonAlreadyRunningError, DshTuiDaemonServer } from "./server.ts"
 
 function parseDaemonArgs(argv: readonly string[]): {
   socketPath: string
@@ -81,7 +81,15 @@ async function run(): Promise<void> {
   process.once("SIGTERM", handleSignal)
   process.once("SIGINT", handleSignal)
 
-  await daemon.start()
+  try {
+    await daemon.start()
+  } catch (err) {
+    if (err instanceof DaemonAlreadyRunningError) {
+      await daemon.stop()
+      process.exit(0)
+    }
+    throw err
+  }
 }
 
 void run().catch((err) => {

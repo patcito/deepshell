@@ -1,5 +1,5 @@
-import { chmod, mkdir, unlink } from "node:fs/promises"
-import { createServer, type Server, type Socket } from "node:net"
+import { chmod, lstat, mkdir, open, readFile, stat, unlink } from "node:fs/promises"
+import { createConnection, createServer, type Server, type Socket } from "node:net"
 import { dirname } from "node:path"
 import type { HarnessClientLike } from "../client/index.ts"
 import {
@@ -15,6 +15,88 @@ import {
 } from "../protocol/index.ts"
 
 const MAX_REPLAY_PER_SESSION = 200
+const LOCK_STALE_MS = 10_000
+const LOCK_TIMEOUT_MS = 5_000
+
+export class DaemonAlreadyRunningError extends Error {
+  constructor(socketPath: string) {
+    super(`A live dsh-tui daemon is already listening at ${socketPath}`)
+    this.name = "DaemonAlreadyRunningError"
+  }
+}
+
+function probeSocketLive(socketPath: string, timeoutMs = 200): Promise<boolean> {
+  return new Promise((resolveProbe) => {
+    const socket = createConnection(socketPath)
+    const timer = setTimeout(() => {
+      socket.destroy()
+      resolveProbe(false)
+    }, timeoutMs)
+    socket.once("connect", () => {
+      clearTimeout(timer)
+      socket.end()
+      socket.destroy()
+      resolveProbe(true)
+    })
+    socket.once("error", () => {
+      clearTimeout(timer)
+      socket.destroy()
+      resolveProbe(false)
+    })
+  })
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM"
+  }
+}
+
+async function acquireStartupLock(lockPath: string): Promise<() => Promise<void>> {
+  const deadline = Date.now() + LOCK_TIMEOUT_MS
+  while (true) {
+    try {
+      const handle = await open(lockPath, "wx", 0o600)
+      try {
+        await handle.writeFile(`${process.pid}\n`, "utf8")
+      } finally {
+        await handle.close()
+      }
+      return async () => {
+        await unlink(lockPath).catch(() => {})
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") {
+        throw err
+      }
+      // Check if existing lock is stale (dead PID or older than LOCK_STALE_MS)
+      let stale = false
+      try {
+        const [raw, info] = await Promise.all([readFile(lockPath, "utf8"), stat(lockPath)])
+        const pid = Number.parseInt(raw.trim(), 10)
+        const ageMs = Date.now() - info.mtimeMs
+        if ((!Number.isNaN(pid) && !isPidAlive(pid)) || ageMs > LOCK_STALE_MS) {
+          stale = true
+        }
+      } catch {
+        // Lock disappeared between open and stat; retry immediately
+        continue
+      }
+      if (stale) {
+        await unlink(lockPath).catch(() => {})
+        continue
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for daemon startup lock ${lockPath}`)
+      }
+      await new Promise((r) => setTimeout(r, 40))
+    }
+  }
+}
 
 export interface DshTuiDaemonServerOptions {
   socketPath: string
@@ -44,6 +126,8 @@ export class DshTuiDaemonServer {
   private readonly startedAt = Date.now()
   private server: Server | undefined
   private readonly clients = new Set<JsonRpcLineTransport>()
+  private readonly approvalClients = new Set<JsonRpcLineTransport>()
+  private readonly questionClients = new Set<JsonRpcLineTransport>()
   private readonly replayBySession = new Map<string, HarnessNotification[]>()
   private readonly sessionStatuses = new Map<string, "idle" | "running">()
   private readonly pendingApprovals: PendingApprovalEntry[] = []
@@ -51,6 +135,7 @@ export class DshTuiDaemonServer {
   private initResult: InitializeResult | undefined
   private initParams: InitializeParams | undefined
   private unsubNotify: () => void = () => {}
+  private boundSocket = false
   private closed = false
 
   constructor(options: DshTuiDaemonServerOptions) {
@@ -70,13 +155,13 @@ export class DshTuiDaemonServer {
     })
 
     client.onApprovalRequest(async (params) => {
-      const target = this.pickActiveClient()
+      const target = this.pickApprovalClient()
       if (target) {
         try {
           const res = (await target.request("approval/request", params)) as ApprovalRequestResult
           return res
         } catch {
-          // Client disconnected mid-approval; hold until another client attaches
+          // Client disconnected mid-approval; hold until another approval-capable client attaches
         }
       }
       return await new Promise<ApprovalRequestResult>((resolve) => {
@@ -85,7 +170,7 @@ export class DshTuiDaemonServer {
     })
 
     client.onUserQuestion(async (params, { signal }) => {
-      const target = this.pickActiveClient()
+      const target = this.pickQuestionClient()
       if (!target) return { cancelled: true }
       try {
         return (await target.request("user-question/ask", params, signal)) as SdkUserQuestionResult
@@ -96,26 +181,48 @@ export class DshTuiDaemonServer {
   }
 
   async start(): Promise<void> {
-    await mkdir(dirname(this.socketPath), { recursive: true, mode: 0o700 })
+    const dir = dirname(this.socketPath)
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    await chmod(dir, 0o700)
+
+    const releaseLock = await acquireStartupLock(`${this.socketPath}.lock`)
     try {
-      await unlink(this.socketPath)
-    } catch {
-      // ignore if socket does not exist
-    }
+      let existingStat: Awaited<ReturnType<typeof lstat>> | undefined
+      try {
+        existingStat = await lstat(this.socketPath)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          throw err
+        }
+      }
 
-    const server = createServer((socket) => {
-      this.handleConnection(socket)
-    })
-    this.server = server
+      if (existingStat) {
+        if (!existingStat.isSocket()) {
+          throw new Error(`Refusing to overwrite non-socket file at ${this.socketPath}`)
+        }
+        if (await probeSocketLive(this.socketPath)) {
+          throw new DaemonAlreadyRunningError(this.socketPath)
+        }
+        await unlink(this.socketPath)
+      }
 
-    await new Promise<void>((resolveListen, rejectListen) => {
-      server.once("error", rejectListen)
-      server.listen(this.socketPath, () => {
-        server.off("error", rejectListen)
-        resolveListen()
+      const server = createServer((socket) => {
+        this.handleConnection(socket)
       })
-    })
-    await chmod(this.socketPath, 0o600)
+      this.server = server
+
+      await new Promise<void>((resolveListen, rejectListen) => {
+        server.once("error", rejectListen)
+        server.listen(this.socketPath, () => {
+          server.off("error", rejectListen)
+          resolveListen()
+        })
+      })
+      this.boundSocket = true
+      await chmod(this.socketPath, 0o600)
+    } finally {
+      await releaseLock()
+    }
   }
 
   async stop(): Promise<void> {
@@ -128,23 +235,52 @@ export class DshTuiDaemonServer {
       transport.close()
     }
     this.clients.clear()
+    this.approvalClients.clear()
+    this.questionClients.clear()
     if (this.server) {
       await new Promise<void>((r) => this.server!.close(() => r()))
       this.server = undefined
     }
-    try {
-      await unlink(this.socketPath)
-    } catch {
-      // ignore
+    if (this.boundSocket) {
+      this.boundSocket = false
+      try {
+        const st = await lstat(this.socketPath)
+        if (st.isSocket()) {
+          await unlink(this.socketPath)
+        }
+      } catch {
+        // ignore
+      }
     }
     await this.client.close()
     this.onShutdown?.()
   }
 
-  private pickActiveClient(): JsonRpcLineTransport | undefined {
+  private pickApprovalClient(): JsonRpcLineTransport | undefined {
     let last: JsonRpcLineTransport | undefined
-    for (const c of this.clients) last = c
+    for (const c of this.approvalClients) last = c
     return last
+  }
+
+  private pickQuestionClient(): JsonRpcLineTransport | undefined {
+    let last: JsonRpcLineTransport | undefined
+    for (const c of this.questionClients) last = c
+    return last
+  }
+
+  private flushPendingApprovals(transport: JsonRpcLineTransport): void {
+    if (!this.approvalClients.has(transport) || this.pendingApprovals.length === 0) {
+      return
+    }
+    const held = this.pendingApprovals.splice(0)
+    for (const entry of held) {
+      void transport
+        .request("approval/request", entry.params)
+        .then((res) => entry.resolve(res as ApprovalRequestResult))
+        .catch(() => {
+          this.pendingApprovals.push(entry)
+        })
+    }
   }
 
   private recordAndBroadcast(notification: HarnessNotification): void {
@@ -191,23 +327,12 @@ export class DshTuiDaemonServer {
 
     const cleanup = (): void => {
       this.clients.delete(transport)
+      this.approvalClients.delete(transport)
+      this.questionClients.delete(transport)
       transport.close()
     }
     socket.once("close", cleanup)
     socket.once("error", cleanup)
-
-    // Deliver any held approval requests to the newly attached client
-    if (this.pendingApprovals.length > 0) {
-      const held = this.pendingApprovals.splice(0)
-      for (const entry of held) {
-        void transport
-          .request("approval/request", entry.params)
-          .then((res) => entry.resolve(res as ApprovalRequestResult))
-          .catch(() => {
-            this.pendingApprovals.push(entry)
-          })
-      }
-    }
 
     transport.onRequest(async (method, params) => {
       switch (method) {
@@ -225,19 +350,31 @@ export class DshTuiDaemonServer {
             this.initParams = undefined
             this.bindBackendClient(this.clientFactory())
           }
-          if (this.initResult) return this.initResult
-          this.initPromise ??= this.client
-            .initialize(reqParams)
-            .then((res) => {
-              this.initResult = res
-              this.initParams = reqParams
-              return res
-            })
-            .catch((err) => {
-              this.initPromise = undefined
-              throw err
-            })
-          return await this.initPromise
+          let result: InitializeResult
+          if (this.initResult) {
+            result = this.initResult
+          } else {
+            this.initPromise ??= this.client
+              .initialize(reqParams)
+              .then((res) => {
+                this.initResult = res
+                this.initParams = reqParams
+                return res
+              })
+              .catch((err) => {
+                this.initPromise = undefined
+                throw err
+              })
+            result = await this.initPromise
+          }
+          if (reqParams.approvalRequests === true) {
+            this.approvalClients.add(transport)
+            setImmediate(() => this.flushPendingApprovals(transport))
+          }
+          if (reqParams.capabilities?.userQuestions === true) {
+            this.questionClients.add(transport)
+          }
+          return result
         }
 
         case "session/query": {
