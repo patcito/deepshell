@@ -79,12 +79,18 @@ describe("SubprocessHarnessClient", () => {
 })
 
 describe("parseCliArgs", () => {
-  it("parses defaults and flags accurately", () => {
-    const defaults = parseCliArgs([], "/work")
-    assert.equal(defaults.bin, "dsh")
-    assert.equal(defaults.profile, "sdk")
-    assert.equal(defaults.cwd, "/work")
-    assert.equal(defaults.mock, false)
+  it("parses defaults (deepseek-account without API key, deepseek-official with DEEPSEEK_API_KEY) and flags accurately", () => {
+    const defaultsNoKey = parseCliArgs([], "/work", {})
+    assert.equal(defaultsNoKey.bin, "dsh")
+    assert.equal(defaultsNoKey.profile, "sdk")
+    assert.equal(defaultsNoKey.cwd, "/work")
+    assert.equal(defaultsNoKey.provider, "deepseek-account")
+    assert.equal(defaultsNoKey.model, "deepseek-flash")
+    assert.equal(defaultsNoKey.mock, false)
+
+    const defaultsWithKey = parseCliArgs([], "/work", { DEEPSEEK_API_KEY: "sk-test" })
+    assert.equal(defaultsWithKey.provider, "deepseek-official")
+    assert.equal(defaultsWithKey.model, "deepseek-flash")
 
     const custom = parseCliArgs(
       [
@@ -104,6 +110,7 @@ describe("parseCliArgs", () => {
         "--resume",
       ],
       "/work",
+      {},
     )
     assert.equal(custom.mock, true)
     assert.equal(custom.bin, "/usr/local/bin/dsh")

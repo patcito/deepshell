@@ -63,8 +63,8 @@ node src/index.ts --session <session-id> --resume
 --bin <path>           Path to dsh executable (or set DSH_BIN; auto-discovers ~/.local/share/dsh/...)
 --profile <name>       dsh profile to boot (default: sdk)
 --cwd <dir>            Working directory for the session (default: current directory)
---provider <id>        LLM provider route (default: deepseek-official)
---model <name>         Model id (default: deepseek-v4-flash)
+--provider <id>        LLM provider route (default: deepseek-account, or deepseek-official if DEEPSEEK_API_KEY is set)
+--model <name>         Model id (default: deepseek-flash)
 --session <id>         Explicit session id to use or resume
 --resume               Call session/resume for --session before prompting
 --dsh-home <dir>       Override DSH_HOME for the dsh subprocess

@@ -46,8 +46,8 @@ export function formatHelp(): string {
     "  --bin <path>           Path to dsh executable (or set DSH_BIN; auto-discovers ~/.local/share/dsh/...)",
     "  --profile <name>       dsh profile to boot (default: sdk)",
     "  --cwd <dir>            Working directory for the session (default: current directory)",
-    "  --provider <id>        LLM provider route (default: deepseek-official)",
-    "  --model <name>         Model id (default: deepseek-v4-flash)",
+    "  --provider <id>        LLM provider route (default: deepseek-account, or deepseek-official if DEEPSEEK_API_KEY is set)",
+    "  --model <name>         Model id (default: deepseek-flash)",
     "  --session <id>         Explicit session id to use or resume",
     "  --resume               Call session/resume for --session before prompting",
     "  --dsh-home <dir>       Override DSH_HOME for the dsh subprocess",
@@ -69,6 +69,7 @@ export function parseCliArgs(
   cwd = process.cwd(),
   env: NodeJS.ProcessEnv = process.env,
 ): CliOptions {
+  const hasApiKey = Boolean(env.DEEPSEEK_API_KEY?.trim())
   const opts: CliOptions = {
     help: false,
     version: false,
@@ -79,8 +80,8 @@ export function parseCliArgs(
     ...(env.DSH_TOKEN?.trim() ? { token: env.DSH_TOKEN.trim() } : {}),
     profile: "sdk",
     cwd: resolve(cwd),
-    provider: "deepseek-official",
-    model: "deepseek-v4-flash",
+    provider: hasApiKey ? "deepseek-official" : "deepseek-account",
+    model: "deepseek-flash",
     resume: false,
     patches: [],
   }
