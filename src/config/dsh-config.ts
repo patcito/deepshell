@@ -76,12 +76,17 @@ function collectPatchRows(doc: unknown): Record<string, unknown>[] {
   return rows
 }
 
+/** Defense-in-depth check ensuring a profile name cannot traverse directories. */
+export function isSafeProfileName(name: string): boolean {
+  return /^[a-zA-Z0-9._-]+$/.test(name) && name !== "." && name !== ".." && !name.includes("..")
+}
+
 function candidateProfileDirs(dshHome: string, profile?: string): Array<{ label: string; dir: string }> {
   const seen = new Set<string>()
   const names = [profile ?? "sdk", "web", "sdk", "desktop"]
   const result: Array<{ label: string; dir: string }> = []
   for (const name of names) {
-    if (!name || seen.has(name)) continue
+    if (!name || !isSafeProfileName(name) || seen.has(name)) continue
     seen.add(name)
     result.push({ label: `profile:${name}`, dir: join(dshHome, "profiles", name) })
   }
@@ -217,10 +222,11 @@ export async function togglePluginEnabled(
   }
 
   // Case 2: Cordis patch row in cordis.patch.yml
+  const safeProfile = options?.profile && isSafeProfileName(options.profile) ? options.profile : "sdk"
   const patchPath =
     target?.filePath?.endsWith(".yml") || target?.filePath?.endsWith(".yaml")
       ? target.filePath
-      : join(dshHome, "profiles", options?.profile ?? "sdk", "cordis.patch.yml")
+      : join(dshHome, "profiles", safeProfile, "cordis.patch.yml")
 
   let doc: Document
   try {

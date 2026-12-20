@@ -454,6 +454,56 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
         return true
       }
 
+      case "permission": {
+        if (!cmd.target || cmd.target.trim().toLowerCase() === "list") {
+          const items: BelowPromptDrawerItem[] = [
+            {
+              value: "workspace-write",
+              label: "workspace-write",
+              detail: "edit workspace, ask approvals",
+              status: state.permissionMode === "workspace-write" ? "active" : "muted",
+            },
+            {
+              value: "read-only",
+              label: "read-only",
+              detail: "inspect only, ask approvals",
+              status: state.permissionMode === "read-only" ? "active" : "muted",
+            },
+            {
+              value: "danger-full-access",
+              label: "danger-full-access",
+              detail: "full access, auto-approve",
+              status: state.permissionMode === "danger-full-access" ? "active" : "muted",
+            },
+          ]
+          const activeIdx = Math.max(0, items.findIndex((i) => i.status === "active"))
+          dispatch({
+            type: "set_drawer",
+            drawer: {
+              kind: "modes",
+              title: "Permissions",
+              subtitle: state.permissionMode,
+              items,
+              filter: "",
+              selectedIndex: activeIdx,
+              hint: "↑↓ move · enter select · type to filter · esc close",
+            },
+          })
+          return true
+        }
+        const parsed = parseModeTarget(cmd.target)
+        if (!parsed || parsed === "plan") {
+          dispatch({
+            type: "system_notice",
+            level: "warn",
+            text: `Unknown permission preset "${cmd.target}". Use: workspace-write, read-only, or danger-full-access.`,
+          })
+          return true
+        }
+        await applyModeChange(parsed)
+        return true
+      }
+
       case "model": {
         if (!cmd.target || cmd.target.trim().toLowerCase() === "list") {
           const currentKey = `${state.provider}/${state.model}`

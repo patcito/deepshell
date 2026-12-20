@@ -108,6 +108,9 @@ export function parseLocalSlashCommand(raw: string): LocalSlashCommand | null {
         : { kind: "sessions" }
     case "/mode":
       return { kind: "mode", ...(arg ? { target: arg } : {}) }
+    case "/permission":
+    case "/permissions":
+      return { kind: "permission", ...(arg ? { target: arg } : {}) }
     case "/model":
       return { kind: "model", ...(arg ? { target: arg } : {}) }
     case "/plugin":

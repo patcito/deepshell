@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  isSafeProfileName,
   listConfiguredMcpServers,
   listInstalledPlugins,
   toggleMcpEnabled,
@@ -142,5 +143,14 @@ describe("dsh-config reader ($DSH_HOME)", () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it("validates profile names against path traversal", () => {
+    assert.equal(isSafeProfileName("sdk"), true)
+    assert.equal(isSafeProfileName("web-prod_1.0"), true)
+    assert.equal(isSafeProfileName("../etc"), false)
+    assert.equal(isSafeProfileName("a/b"), false)
+    assert.equal(isSafeProfileName(".."), false)
+    assert.equal(isSafeProfileName(""), false)
   })
 })

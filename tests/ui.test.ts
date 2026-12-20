@@ -377,6 +377,19 @@ describe("vercel-labs/tui view & interactions", () => {
     ctx.app.press("enter")
     assert.equal(ctx.submitted.at(-1), "/help")
 
+    // Bare /permission, /plugin, /mcp submit immediately on Enter from autocomplete
+    ctx.app.type("/perm")
+    ctx.app.press("enter")
+    assert.equal(ctx.submitted.at(-1), "/permission")
+
+    ctx.app.type("/plug")
+    ctx.app.press("enter")
+    assert.equal(ctx.submitted.at(-1), "/plugin")
+
+    ctx.app.type("/mc")
+    ctx.app.press("enter")
+    assert.equal(ctx.submitted.at(-1), "/mcp")
+
     // Type '/btw', press Enter -> fills '/btw ' (requires args) instead of submitting bare '/btw'
     const countBeforeBtw = ctx.submitted.length
     ctx.app.type("/btw")

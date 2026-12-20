@@ -54,11 +54,11 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
   },
   {
     name: "/permission",
-    usage: "<read-only|workspace-write|danger-full-access>",
-    description: "Set sandbox & approval permission preset",
+    usage: "[read-only|workspace-write|danger-full-access]",
+    description: "List or set sandbox & approval permission preset",
     category: "dsh",
     expectsArgs: true,
-    requiresArgs: true,
+    requiresArgs: false,
   },
   {
     name: "/btw",

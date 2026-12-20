@@ -215,12 +215,17 @@ describe("state reducer", () => {
     assert.deepEqual(parseLocalSlashCommand("/sessions list"), { kind: "sessions", listOnly: true })
     assert.deepEqual(parseLocalSlashCommand("/mode"), { kind: "mode" })
     assert.deepEqual(parseLocalSlashCommand("/mode read-only"), { kind: "mode", target: "read-only" })
+    assert.deepEqual(parseLocalSlashCommand("/permission"), { kind: "permission" })
+    assert.deepEqual(parseLocalSlashCommand("/permission list"), { kind: "permission", target: "list" })
+    assert.deepEqual(parseLocalSlashCommand("/permission read-only"), { kind: "permission", target: "read-only" })
     assert.deepEqual(parseLocalSlashCommand("/model"), { kind: "model" })
     assert.deepEqual(parseLocalSlashCommand("/model deepseek-account/deepseek-v4-pro"), {
       kind: "model",
       target: "deepseek-account/deepseek-v4-pro",
     })
+    assert.deepEqual(parseLocalSlashCommand("/plugin"), { kind: "plugin" })
     assert.deepEqual(parseLocalSlashCommand("/plugin list"), { kind: "plugin", args: "list" })
+    assert.deepEqual(parseLocalSlashCommand("/mcp"), { kind: "mcp" })
     assert.deepEqual(parseLocalSlashCommand("/mcp list"), { kind: "mcp", args: "list" })
     assert.deepEqual(parseLocalSlashCommand("/stop"), { kind: "stop" })
     assert.deepEqual(parseLocalSlashCommand("/toggle-thinking"), { kind: "toggle-thinking" })
@@ -230,7 +235,6 @@ describe("state reducer", () => {
     assert.deepEqual(parseLocalSlashCommand("/quit"), { kind: "quit" })
     // Native dsh commands & side questions return null so they go directly to session/query
     assert.equal(parseLocalSlashCommand("/btw what port is postgres on?"), null)
-    assert.equal(parseLocalSlashCommand("/permission read-only"), null)
     assert.equal(parseLocalSlashCommand("/compact"), null)
     assert.equal(parseLocalSlashCommand("/plan"), null)
     assert.equal(parseLocalSlashCommand("/goal ship v1"), null)

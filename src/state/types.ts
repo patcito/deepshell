@@ -182,6 +182,7 @@ export type LocalSlashCommand =
   | { kind: "new" }
   | { kind: "sessions"; listOnly?: boolean }
   | { kind: "mode"; target?: string }
+  | { kind: "permission"; target?: string }
   | { kind: "model"; target?: string }
   | { kind: "plugin"; args?: string }
   | { kind: "mcp"; args?: string }
