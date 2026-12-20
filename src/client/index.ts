@@ -1,3 +1,6 @@
 export * from "./types.ts"
+export * from "./resolve-bin.ts"
+export * from "./daemon-detect.ts"
 export * from "./harness-client.ts"
+export * from "./http-client.ts"
 export * from "./mock-client.ts"

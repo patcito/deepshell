@@ -174,8 +174,14 @@ export function createView(controller: TuiController): (frame: Frame) => void {
 
         // ── Header Bar ──────────────────────────────────────────────────────
         let hx = text(frame, 2, header.y, "◆ dsh-tui", accent)
-        if (state.mock) {
-          hx = text(frame, hx + 1, header.y, "[mock]", warn)
+        if (state.connectionMode) {
+          hx = text(
+            frame,
+            hx + 1,
+            header.y,
+            `[${state.connectionMode}]`,
+            state.mock ? warn : state.connectionMode.startsWith("attached:") ? good : muted,
+          )
         }
         hx = text(frame, hx + 2, header.y, state.model, accentSoft)
         hx = text(frame, hx + 2, header.y, `session:${shortId(state.sessionId)}`, muted)

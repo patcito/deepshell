@@ -219,4 +219,97 @@ describe("state reducer", () => {
     assert.equal(parseLocalSlashCommand("/plan"), null)
     assert.equal(parseLocalSlashCommand("hello world"), null)
   })
+
+  it("strips <system-reminder> blocks and hides pure reminder or synthetic user/message events", () => {
+    let state = createInitialState({
+      sessionId: "sess-1",
+      cwd: "/repo",
+      provider: "deepseek-official",
+      model: "deepseek-v4-flash",
+      mock: false,
+    })
+
+    // Pure <system-reminder> message should be completely hidden
+    state = reduceState(state, {
+      type: "notification",
+      notification: {
+        method: "session.event",
+        params: {
+          sessionId: "sess-1",
+          event: {
+            type: "user/message",
+            seq: 1,
+            time: 1000,
+            data: {
+              id: "u-rem",
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: "<system-reminder>\nTime sampled while preparing turn 1, step 1: 2026-12-20T04:45:00Z\n</system-reminder>",
+                },
+              ],
+              source: { kind: "user" },
+            },
+          },
+        },
+      },
+    })
+    assert.equal(state.entries.length, 0)
+
+    // Mixed message: reminder stripped, real user text preserved
+    state = reduceState(state, {
+      type: "notification",
+      notification: {
+        method: "session.event",
+        params: {
+          sessionId: "sess-1",
+          event: {
+            type: "user/message",
+            seq: 2,
+            time: 1001,
+            data: {
+              id: "u-mixed",
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: "<system-reminder>hidden metadata</system-reminder>\nExplain this diff",
+                },
+              ],
+              source: { kind: "sdk-user" },
+            },
+          },
+        },
+      },
+    })
+    assert.equal(state.entries.length, 1)
+    assert.equal(state.entries[0]?.kind, "user")
+    if (state.entries[0]?.kind === "user") {
+      assert.equal(state.entries[0].text, "Explain this diff")
+    }
+
+    // Synthetic injected user/message (non-user source) should be ignored
+    state = reduceState(state, {
+      type: "notification",
+      notification: {
+        method: "session.event",
+        params: {
+          sessionId: "sess-1",
+          event: {
+            type: "user/message",
+            seq: 3,
+            time: 1002,
+            data: {
+              id: "u-synth",
+              role: "user",
+              content: [{ type: "text", text: "Injected AGENTS.md context" }],
+              source: { kind: "agents-md" },
+            },
+          },
+        },
+      },
+    })
+    assert.equal(state.entries.length, 1)
+  })
 })

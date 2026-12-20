@@ -25,6 +25,8 @@ export interface StartTuiAppOptions {
   sessionId?: string
   resume?: boolean
   mock: boolean
+  connectionMode?: string
+  startupNotice?: string
 }
 
 export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
@@ -35,7 +37,15 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
     provider: options.provider,
     model: options.model,
     mock: options.mock,
+    connectionMode: options.connectionMode,
   })
+  if (options.startupNotice) {
+    state = reduceState(state, {
+      type: "system_notice",
+      level: "info",
+      text: options.startupNotice,
+    })
+  }
 
   const approvalResolvers = new Map<string, (result: ApprovalRequestResult) => void>()
   const questionResolvers = new Map<string, (result: SdkUserQuestionResult) => void>()

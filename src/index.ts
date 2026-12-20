@@ -1,6 +1,14 @@
 #!/usr/bin/env node
 import { resolve } from "node:path"
-import { MockHarnessClient, SubprocessHarnessClient } from "./client/index.ts"
+import {
+  DEFAULT_DSH_WEB_URL,
+  detectRunningDsh,
+  HttpHarnessClient,
+  MockHarnessClient,
+  resolveDshBinary,
+  SubprocessHarnessClient,
+  type HarnessClientLike,
+} from "./client/index.ts"
 import { startTuiApp } from "./ui/index.ts"
 
 export const VERSION = "0.1.0"
@@ -9,7 +17,10 @@ export interface CliOptions {
   help: boolean
   version: boolean
   mock: boolean
+  spawn: boolean
   bin: string
+  url?: string
+  token?: string
   profile: string
   cwd: string
   provider: string
@@ -29,7 +40,10 @@ export function formatHelp(): string {
     "",
     "Options:",
     "  --mock                 Run with built-in mock dsh runtime (no dsh install required)",
-    "  --bin <path>           Path to dsh executable (default: dsh)",
+    "  --url <url>            Attach to an HTTP JSON-RPC dsh bridge (or set DSH_URL)",
+    "  --token <token>        Bearer token for --url authentication (or set DSH_TOKEN)",
+    "  --spawn                Skip daemon detection and directly spawn dsh --profile sdk",
+    "  --bin <path>           Path to dsh executable (or set DSH_BIN; auto-discovers ~/.local/share/dsh/...)",
     "  --profile <name>       dsh profile to boot (default: sdk)",
     "  --cwd <dir>            Working directory for the session (default: current directory)",
     "  --provider <id>        LLM provider route (default: deepseek-official)",
@@ -43,17 +57,26 @@ export function formatHelp(): string {
     "",
     "Examples:",
     "  node src/index.ts --mock",
-    "  node src/index.ts --bin dsh --profile sdk --model deepseek-v4-flash",
+    "  node src/index.ts",
+    "  node src/index.ts --url http://127.0.0.1:3080/rpc",
+    "  node src/index.ts --bin ~/.local/share/dsh/node_modules/.bin/dsh --profile sdk",
     "  node src/index.ts --session my-session --resume",
   ].join("\n")
 }
 
-export function parseCliArgs(argv: readonly string[], cwd = process.cwd()): CliOptions {
+export function parseCliArgs(
+  argv: readonly string[],
+  cwd = process.cwd(),
+  env: NodeJS.ProcessEnv = process.env,
+): CliOptions {
   const opts: CliOptions = {
     help: false,
     version: false,
     mock: false,
+    spawn: false,
     bin: "dsh",
+    ...(env.DSH_URL?.trim() ? { url: env.DSH_URL.trim() } : {}),
+    ...(env.DSH_TOKEN?.trim() ? { token: env.DSH_TOKEN.trim() } : {}),
     profile: "sdk",
     cwd: resolve(cwd),
     provider: "deepseek-official",
@@ -84,11 +107,22 @@ export function parseCliArgs(argv: readonly string[], cwd = process.cwd()): CliO
       case "--mock":
         opts.mock = true
         break
+      case "--spawn":
+        opts.spawn = true
+        break
       case "--resume":
         opts.resume = true
         break
       case "--bin":
         opts.bin = nextValue("--bin", i)
+        i += 1
+        break
+      case "--url":
+        opts.url = nextValue("--url", i)
+        i += 1
+        break
+      case "--token":
+        opts.token = nextValue("--token", i)
         i += 1
         break
       case "--profile":
@@ -131,6 +165,64 @@ export function parseCliArgs(argv: readonly string[], cwd = process.cwd()): CliO
   return opts
 }
 
+async function resolveClient(options: CliOptions): Promise<{
+  client: HarnessClientLike
+  connectionMode: string
+  startupNotice?: string
+}> {
+  if (options.mock) {
+    return { client: new MockHarnessClient(), connectionMode: "mock" }
+  }
+
+  // Explicit --url / DSH_URL attaches directly over HTTP JSON-RPC.
+  if (options.url && !options.spawn) {
+    const hostPort = (() => {
+      try {
+        const u = new URL(options.url)
+        return u.port ? `${u.hostname}:${u.port}` : u.hostname
+      } catch {
+        return options.url
+      }
+    })()
+    return {
+      client: new HttpHarnessClient({ url: options.url, token: options.token }),
+      connectionMode: `attached:${hostPort}`,
+    }
+  }
+
+  let startupNotice: string | undefined
+  let connectionMode = "sdk-stdio"
+
+  if (!options.spawn) {
+    const probe = await detectRunningDsh({ url: DEFAULT_DSH_WEB_URL })
+    if (probe.detected) {
+      if (probe.kind === "http-jsonrpc") {
+        return {
+          client: new HttpHarnessClient({ url: probe.url, token: options.token }),
+          connectionMode: `attached:${probe.hostPort}`,
+        }
+      }
+      // `dsh --profile web` is running on 127.0.0.1:3080 (authenticated Typert WS).
+      // Spawning `dsh --profile sdk` shares the exact same ~/.dsh session store & credentials.
+      connectionMode = `sdk-stdio · web:${probe.hostPort}`
+      startupNotice = `Detected running dsh web daemon at ${probe.url} — connected via dsh --profile sdk sharing the same ~/.dsh session store.`
+    }
+  }
+
+  const resolvedBin = resolveDshBinary({ explicitBin: options.bin })
+  return {
+    client: new SubprocessHarnessClient({
+      bin: resolvedBin,
+      profile: options.profile,
+      cwd: options.cwd,
+      patches: options.patches,
+      ...(options.dshHome ? { dshHome: options.dshHome } : {}),
+    }),
+    connectionMode,
+    ...(startupNotice ? { startupNotice } : {}),
+  }
+}
+
 async function main(): Promise<void> {
   let options: CliOptions
   try {
@@ -151,15 +243,7 @@ async function main(): Promise<void> {
     return
   }
 
-  const client = options.mock
-    ? new MockHarnessClient()
-    : new SubprocessHarnessClient({
-        bin: options.bin,
-        profile: options.profile,
-        cwd: options.cwd,
-        patches: options.patches,
-        ...(options.dshHome ? { dshHome: options.dshHome } : {}),
-      })
+  const { client, connectionMode, startupNotice } = await resolveClient(options)
 
   await startTuiApp({
     client,
@@ -169,6 +253,8 @@ async function main(): Promise<void> {
     sessionId: options.session,
     resume: options.resume,
     mock: options.mock,
+    connectionMode,
+    startupNotice,
   })
 }
 

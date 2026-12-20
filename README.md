@@ -38,8 +38,14 @@ In `--mock` mode, include **`run`** or **`test`** in a prompt to trigger an inte
 ### Connect to a live `dsh` runtime
 
 ```bash
-node src/index.ts --bin dsh --profile sdk --model deepseek-v4-flash
+node src/index.ts
 ```
+
+On startup (unless `--mock` or `--spawn` is passed), `dsh-tui`:
+1. **Probes for an already-running `dsh` daemon** on `http://127.0.0.1:3080` (or `--url` / `DSH_URL`).
+   - If an HTTP JSON-RPC bridge is reachable (or `--url` / `DSH_URL` is set), `dsh-tui` attaches directly over HTTP (`[attached:<host:port>]`).
+   - If `dsh --profile web` is already running on `127.0.0.1:3080`, `dsh-tui` detects it (`[sdk-stdio · web:127.0.0.1:3080]`) and launches `dsh --profile sdk`, which shares the exact same `~/.dsh` session store and credentials.
+2. **Auto-discovers the `dsh` binary** in order: `--bin`, `DSH_BIN`, `PATH`, `~/.local/share/dsh/node_modules/.bin/dsh`, `~/.local/bin/dsh`, `/usr/local/bin/dsh`, `/opt/homebrew/bin/dsh`.
 
 Resume an existing persisted session:
 
@@ -51,7 +57,10 @@ node src/index.ts --session <session-id> --resume
 
 ```
 --mock                 Run with built-in mock dsh runtime (no dsh install required)
---bin <path>           Path to dsh executable (default: dsh)
+--url <url>            Attach to an HTTP JSON-RPC dsh bridge (or set DSH_URL)
+--token <token>        Bearer token for --url authentication (or set DSH_TOKEN)
+--spawn                Skip daemon detection and directly spawn dsh --profile sdk
+--bin <path>           Path to dsh executable (or set DSH_BIN; auto-discovers ~/.local/share/dsh/...)
 --profile <name>       dsh profile to boot (default: sdk)
 --cwd <dir>            Working directory for the session (default: current directory)
 --provider <id>        LLM provider route (default: deepseek-official)

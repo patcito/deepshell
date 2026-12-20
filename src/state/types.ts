@@ -87,6 +87,7 @@ export interface TuiState {
   readonly model: string
   readonly cwd: string
   readonly mock: boolean
+  readonly connectionMode: string
   readonly sessionId: string
   readonly sessionStatus: "idle" | "running"
   readonly sessions: readonly SessionSummary[]

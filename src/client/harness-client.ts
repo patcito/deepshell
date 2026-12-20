@@ -12,6 +12,7 @@ import {
   type SdkUserQuestionRequest,
   type SessionQueryResult,
 } from "../protocol/index.ts"
+import { resolveDshBinary } from "./resolve-bin.ts"
 import type {
   ApprovalRequestHandler,
   HarnessClientLike,
@@ -136,7 +137,7 @@ export class SubprocessHarnessClient implements HarnessClientLike {
         env,
       }
     }
-    const bin = this.options.bin ?? "dsh"
+    const bin = resolveDshBinary({ explicitBin: this.options.bin, env })
     const profile = this.options.profile ?? "sdk"
     const patches = (this.options.patches ?? []).flatMap((p) => ["--patch", resolve(cwd, p)])
     return {

@@ -15,6 +15,7 @@ export interface InitialStateOptions {
   provider: string
   model: string
   mock: boolean
+  connectionMode?: string
 }
 
 export function createInitialState(options: InitialStateOptions): TuiState {
@@ -26,6 +27,7 @@ export function createInitialState(options: InitialStateOptions): TuiState {
     model: options.model,
     cwd: options.cwd,
     mock: options.mock,
+    connectionMode: options.connectionMode ?? (options.mock ? "mock" : "sdk-stdio"),
     sessionId: options.sessionId,
     sessionStatus: "idle",
     sessions: [
@@ -95,6 +97,10 @@ export function parseLocalSlashCommand(raw: string): LocalSlashCommand | null {
     default:
       return null
   }
+}
+
+function stripSystemReminders(text: string): string {
+  return text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "").trim()
 }
 
 function extractTextFromBlocks(blocks: readonly ContentBlock[]): string {
@@ -185,9 +191,19 @@ function reduceSessionEvent(state: TuiState, sessionId: string, event: SessionEv
     }
 
     case "user/message": {
-      const msg = event.data as { id?: string; content?: readonly ContentBlock[] }
-      const text = Array.isArray(msg?.content) ? extractTextFromBlocks(msg.content) : ""
+      const msg = event.data as {
+        id?: string
+        content?: readonly ContentBlock[]
+        source?: { kind?: string }
+      }
+      const rawText = Array.isArray(msg?.content) ? extractTextFromBlocks(msg.content) : ""
+      const text = stripSystemReminders(rawText)
       if (!text) return state
+      // Skip synthetic harness-injected context messages (file notices, reminders, etc.)
+      const sourceKind = msg?.source?.kind
+      if (sourceKind !== undefined && sourceKind !== "user" && sourceKind !== "sdk-user") {
+        return state
+      }
       // Avoid duplicating a user message we already optimistically appended on submit.
       const lastUser = [...state.entries].reverse().find((e) => e.kind === "user")
       if (lastUser && lastUser.kind === "user" && lastUser.text === text) {
