@@ -1,6 +1,6 @@
-# dsh-tui
+# DeepShell (`deesh`)
 
-Native terminal UI for [DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai/deepseek-harness), built with TypeScript and [`vercel-labs/tui`](https://github.com/vercel-labs/tui).
+Native terminal UI for [DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai/deepseek-harness), built with TypeScript and [`vercel-labs/tui`](https://github.com/vercel-labs/tui). (`dsh-tui` remains available as a backwards-compatible CLI alias.)
 
 ## Features
 
@@ -15,13 +15,13 @@ Native terminal UI for [DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai
 - **Node.js 24+** (native TypeScript execution via `node src/index.ts`).
 - Optional: `dsh` installed on `PATH` (or passed via `--bin`) for live sessions.
 
-> **Note on `npx tui build` (`scriptc`)**: `dsh-tui` spawns and drives the `dsh` subprocess over `node:child_process` and `node:stream` stdio pipes, which are outside `scriptc`'s current native compilation subset. Running directly on Node.js 24+ (`node src/index.ts` or `npm start`) is the primary execution path.
+> **Note on `npx tui build` (`scriptc`)**: DeepShell (`deesh`) spawns and drives the `dsh` subprocess over `node:child_process` and `node:stream` stdio pipes, which are outside `scriptc`'s current native compilation subset. Running directly on Node.js 24+ (`deesh`, `node bin/deesh.ts`, or `npm start`) is the primary execution path.
 
 ## Quickstart
 
 ```bash
-git clone https://github.com/patcito/dsh-tui.git
-cd dsh-tui
+git clone https://github.com/patcito/deepshell.git
+cd deepshell
 npm install
 ```
 
@@ -30,7 +30,7 @@ npm install
 ```bash
 npm run demo
 # or:
-node src/index.ts --mock
+deesh --mock
 ```
 
 In `--mock` mode, include **`run`** or **`test`** in a prompt to trigger an interactive `approval/request` modal.
@@ -38,25 +38,25 @@ In `--mock` mode, include **`run`** or **`test`** in a prompt to trigger an inte
 ### Connect to a live `dsh` runtime
 
 ```bash
-node src/index.ts
+deesh
 ```
 
-On startup (unless `--mock` or `--no-detach` / `--spawn` is passed), `dsh-tui`:
-1. **Attaches to (or auto-starts) a lightweight detached background daemon** over an owner-only Unix domain socket (`~/.dsh/run/dsh-tui-daemon.sock`, `0600`) wrapping `dsh --profile sdk`:
-   - Quitting `dsh-tui` (`Ctrl+C` / `/quit`) **detaches cleanly** without killing `dsh` or cancelling in-flight turns — even when `dsh web` is not running.
-   - Reattaching with `dsh-tui -c` / `dsh-tui resume` replays buffered events for active turns immediately.
-   - If the background daemon cannot start, `dsh-tui` falls back cleanly to direct `dsh --profile sdk` over stdio (`[sdk-stdio]`).
-   - If an HTTP JSON-RPC bridge is reachable (or `--url` / `DSH_URL` is set), `dsh-tui` attaches directly over HTTP (`[attached:<host:port>]`).
+On startup (unless `--mock` or `--no-detach` / `--spawn` is passed), `deesh`:
+1. **Attaches to (or auto-starts) a lightweight detached background daemon** over an owner-only Unix domain socket (`~/.dsh/run/deesh-daemon.sock`, `0600`) wrapping `dsh --profile sdk`:
+   - Quitting `deesh` (`Ctrl+C` / `/quit`) **detaches cleanly** without killing `dsh` or cancelling in-flight turns — even when `dsh web` is not running.
+   - Reattaching with `deesh -c` / `deesh resume` replays buffered events for active turns immediately.
+   - If the background daemon cannot start, `deesh` falls back cleanly to direct `dsh --profile sdk` over stdio (`[sdk-stdio]`).
+   - If an HTTP JSON-RPC bridge is reachable (or `--url` / `DSH_URL` is set), `deesh` attaches directly over HTTP (`[attached:<host:port>]`).
 2. **Auto-discovers the `dsh` binary** in order: `--bin`, `DSH_BIN`, `PATH`, `~/.local/share/dsh/node_modules/.bin/dsh`, `~/.local/bin/dsh`, `/usr/local/bin/dsh`, `/opt/homebrew/bin/dsh`.
 
 List/resume sessions or manage the background daemon from CLI:
 
 ```bash
-dsh-tui sessions            # or: dsh-tui ls / dsh-tui --list-sessions [--json]
-dsh-tui --continue          # or: dsh-tui -c / dsh-tui --latest / dsh-tui resume
-dsh-tui resume <session-id> # or: dsh-tui --session <session-id> --resume
-dsh-tui daemon status       # inspect running background daemon (--json supported)
-dsh-tui daemon stop         # stop the background daemon
+deesh sessions            # or: deesh ls / deesh --list-sessions [--json]
+deesh --continue          # or: deesh -c / deesh --latest / deesh resume
+deesh resume <session-id> # or: deesh --session <session-id> --resume
+deesh daemon status       # inspect running background daemon (--json supported)
+deesh daemon stop         # stop the background daemon
 ```
 
 ### CLI Options
@@ -128,11 +128,11 @@ Native `dsh` protocol commands (`/permission <preset>`, `/plan [task]`, `/compac
 
 ## Terminal Status & Notifications (OSC 7501 + Kitty OSC 99 + OSC 9;4)
 
-`dsh-tui` sets `process.title = "dsh-tui"` and emits standard terminal signals to TTY stdout (picked up automatically by Ghostty, Kitty, and compatible terminals):
-- **OSC 7501**: Structured agent state (`idle`, `working`, `blocked` with `kind=permission|question`, `done`, `error`)
+`deesh` sets `process.title = "deesh"` and emits standard terminal signals to TTY stdout (picked up automatically by Ghostty, Kitty, and compatible terminals):
+- **OSC 7501**: Structured agent state (`idle`, `working`, `blocked` with `kind=permission|question`, `done`, `error`, `clear` on exit; `app=deesh`)
 - **Kitty OSC 99**: Two-chunk desktop notifications (`title` + `body`, `o=unfocused`, `u=1` on completion, `u=2` on approval/question/error)
 - **OSC 9;4**: Indeterminate progress while running, paused on approval, error on failure, cleared on completion/idle
-- **OSC 0**: Live window title updates (`dsh-tui — <activity>`)
+- **OSC 0**: Live window title updates (`deesh — <activity>`)
 - **Kitty keyboard protocol**: Negotiated automatically by `vercel-labs/tui` (`Shift+Enter`, `Shift+Tab`, etc.)
 
 ## Protocol Implementation (`deepseek-ai/deepseek-harness`)

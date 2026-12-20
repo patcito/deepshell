@@ -7,7 +7,7 @@
  *     `\x1b]7501;state=<state>[:id=<id>][:kind=<kind>][:progress=<0..100>][:app=<app>][:title=<base64>][:msg=<base64>]\x1b\\`
  * - **OSC 99**: Kitty desktop notifications (`title` + `body` chunks, `o=unfocused`, `u=1|2`)
  * - **OSC 9;4**: Progress indicator (`0` clear, `2` error, `3` indeterminate, `4` paused)
- * - **OSC 0**: Window title (`dsh-tui — <status>`)
+ * - **OSC 0**: Window title (`deesh — <status>`)
  */
 
 export type AgentOscState = "idle" | "working" | "blocked" | "done" | "error" | "clear"
@@ -65,7 +65,7 @@ export function formatOsc7501(payload: AgentOscPayload): string {
     const clamped = Math.max(0, Math.min(100, Math.round(payload.progress)))
     parts.push(`progress=${clamped}`)
   }
-  parts.push(`app=${payload.app ?? "dsh-tui"}`)
+  parts.push(`app=${payload.app ?? "deesh"}`)
   if (payload.title) {
     const safeTitle = sanitizeOscMessage(payload.title, MAX_MSG_CHARS)
     if (safeTitle) {
@@ -122,7 +122,7 @@ export function createOscStatusEmitter(options?: {
   write?: (sequence: string) => void
   enabled?: boolean
 }): OscStatusEmitter {
-  const app = options?.app ?? "dsh-tui"
+  const app = options?.app ?? "deesh"
   const enabled = options?.enabled ?? Boolean(process.stdout.isTTY)
   const write = options?.write ?? ((seq: string) => {
     if (process.stdout.writable && !process.stdout.destroyed) {

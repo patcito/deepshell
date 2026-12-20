@@ -20,7 +20,7 @@ const LOCK_TIMEOUT_MS = 5_000
 
 export class DaemonAlreadyRunningError extends Error {
   constructor(socketPath: string) {
-    super(`A live dsh-tui daemon is already listening at ${socketPath}`)
+    super(`A live deesh daemon is already listening at ${socketPath}`)
     this.name = "DaemonAlreadyRunningError"
   }
 }
@@ -113,7 +113,7 @@ interface PendingApprovalEntry {
 
 /**
  * Persistent background daemon owning one `dsh --profile sdk` runtime and
- * serving reattachable `dsh-tui` clients over an owner-only Unix domain socket.
+ * serving reattachable `deesh` clients over an owner-only Unix domain socket.
  *
  * Client disconnect (`Ctrl+C` / `/quit`) detaches cleanly without killing `dsh`
  * or cancelling in-flight turns.

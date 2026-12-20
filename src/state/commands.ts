@@ -10,7 +10,7 @@ export interface SlashCommandDef {
 }
 
 /**
- * Single source of truth for all slash commands available in `dsh-tui`.
+ * Single source of truth for all slash commands available in DeepShell (`deesh`).
  * Used by both `/help` and the `/` autocomplete popup so they never drift.
  */
 export const SLASH_COMMANDS: readonly SlashCommandDef[] = [

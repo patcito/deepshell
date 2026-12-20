@@ -9,7 +9,7 @@ export function resolveDaemonSocketPath(
   dshHome?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  return join(resolveDshHome(dshHome, env), "run", "dsh-tui-daemon.sock")
+  return join(resolveDshHome(dshHome, env), "run", "deesh-daemon.sock")
 }
 
 export function isDaemonReachable(socketPath: string, timeoutMs = 200): Promise<boolean> {
@@ -47,7 +47,7 @@ export interface EnsureDaemonOptions {
 }
 
 /**
- * Ensure the detached `dsh-tui` background daemon is running and listening on
+ * Ensure the detached `deesh` background daemon is running and listening on
  * its owner-only Unix domain socket. If already running, reuses it immediately;
  * otherwise spawns a detached background process (`child.unref()`) and polls
  * until ready.
@@ -86,7 +86,7 @@ export async function ensureDaemonRunning(
     await new Promise((r) => setTimeout(r, 60))
   }
 
-  throw new Error(`Timed out waiting for dsh-tui daemon at ${socketPath}`)
+  throw new Error(`Timed out waiting for deesh daemon at ${socketPath}`)
 }
 
 export async function stopRunningDaemon(options?: {

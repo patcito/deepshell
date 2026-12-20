@@ -1112,7 +1112,7 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
     quit: () => {
       if (shuttingDown) return
       shuttingDown = true
-      oauthAbort?.abort(new Error("Exiting dsh-tui"))
+      oauthAbort?.abort(new Error("Exiting DeepShell"))
       oauthAbort = undefined
       for (const [id, resolver] of approvalResolvers) {
         approvalResolvers.delete(id)

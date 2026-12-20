@@ -237,7 +237,7 @@ export class MockHarnessClient implements HarnessClientLike {
           "",
           "```ts",
           `// Connect to a live dsh runtime instead of --mock:`,
-          `// dsh-tui --bin dsh --profile sdk --model ${this.model}`,
+          `// deesh --bin dsh --profile sdk --model ${this.model}`,
           "```",
           "",
           "Tip: mention **`run`** or **`test`** in a prompt to trigger an interactive `approval/request` dialog!",

@@ -184,7 +184,7 @@ describe("vercel-labs/tui view & interactions", () => {
   it("renders header, welcome state, submits prompts, and toggles thinking/tools", () => {
     const ctx = setupUiTest()
     const initialScreen = ctx.app.screen().join("\n")
-    assert.match(initialScreen, /dsh-tui/)
+    assert.match(initialScreen, /DeepShell/)
     assert.match(initialScreen, /\[mock\]/)
     assert.match(initialScreen, /deepseek-v4-flash/)
     assert.match(initialScreen, /ready/)

@@ -52,15 +52,15 @@ export interface CliOptions {
 
 export function formatHelp(): string {
   return [
-    `dsh-tui v${VERSION} — Native terminal UI for DeepSeek Harness (dsh) built with vercel-labs/tui`,
+    `DeepShell (deesh) v${VERSION} — Native terminal UI for DeepSeek Harness (dsh)`,
     "",
     "Usage:",
-    "  dsh-tui [options]",
-    "  dsh-tui sessions [--json]      List persisted sessions and exit",
-    "  dsh-tui ls [--json]            Alias for 'dsh-tui sessions'",
-    "  dsh-tui resume [session-id]    Resume latest session (or specific session-id)",
-    "  dsh-tui daemon status [--json] Show background daemon status",
-    "  dsh-tui daemon stop            Stop the background daemon",
+    "  deesh [options]                (alias: dsh-tui)",
+    "  deesh sessions [--json]        List persisted sessions and exit",
+    "  deesh ls [--json]              Alias for 'deesh sessions'",
+    "  deesh resume [session-id]      Resume latest session (or specific session-id)",
+    "  deesh daemon status [--json]   Show background daemon status",
+    "  deesh daemon stop              Stop the background daemon",
     "",
     "Options:",
     "  -c, --continue         Resume the most recently updated session",
@@ -85,12 +85,12 @@ export function formatHelp(): string {
     "  -v, --version          Show version",
     "",
     "Examples:",
-    "  dsh-tui",
-    "  dsh-tui sessions",
-    "  dsh-tui --continue",
-    "  dsh-tui resume my-session",
-    "  dsh-tui daemon status",
-    "  dsh-tui --mock",
+    "  deesh",
+    "  deesh sessions",
+    "  deesh --continue",
+    "  deesh resume my-session",
+    "  deesh daemon status",
+    "  deesh --mock",
   ].join("\n")
 }
 
@@ -308,8 +308,8 @@ export async function resolveClient(
       webHostPort = probe.hostPort
     }
 
-    // Detach by default: connect to (or auto-start) the lightweight background dsh-tui daemon
-    // so turns keep running even after quitting dsh-tui and even when dsh web is not running.
+    // Detach by default: connect to (or auto-start) the lightweight background deesh daemon
+    // so turns keep running even after quitting deesh and even when dsh web is not running.
     try {
       const { socketPath, started } = await ensureDaemon({
         bin: resolvedBin,
@@ -321,8 +321,8 @@ export async function resolveClient(
       const factory = (): HarnessClientLike => new SocketHarnessClient(socketPath)
       const mode = webHostPort ? `daemon · web:${webHostPort}` : "daemon"
       const notice = started
-        ? "Started detached background daemon — quitting dsh-tui leaves active turns running (reattach with `dsh-tui -c`)."
-        : "Attached to running background daemon — quitting dsh-tui detaches cleanly."
+        ? "Started detached background daemon — quitting deesh leaves active turns running (reattach with `deesh -c`)."
+        : "Attached to running background daemon — quitting deesh detaches cleanly."
       return {
         client: factory(),
         clientFactory: factory,
@@ -353,7 +353,7 @@ export async function resolveClient(
 }
 
 export async function main(): Promise<void> {
-  process.title = "dsh-tui"
+  process.title = "deesh"
 
   let options: CliOptions
   try {
@@ -380,15 +380,15 @@ export async function main(): Promise<void> {
     if (options.json) {
       console.log(JSON.stringify({ running: status !== null, socketPath, status }, null, 2))
     } else if (!status) {
-      console.log(`dsh-tui daemon is not running (${socketPath}).`)
+      console.log(`deesh daemon is not running (${socketPath}).`)
     } else {
       const sessions = Array.isArray(status.activeSessions) ? status.activeSessions : []
       console.log(
         [
-          `dsh-tui daemon: running (pid ${String(status.pid ?? "?")})`,
-          `socket:         ${socketPath}`,
-          `clients:        ${String(status.connectedClients ?? 0)}`,
-          `sessions:       ${sessions.length}`,
+          `deesh daemon: running (pid ${String(status.pid ?? "?")})`,
+          `socket:       ${socketPath}`,
+          `clients:      ${String(status.connectedClients ?? 0)}`,
+          `sessions:     ${sessions.length}`,
         ].join("\n"),
       )
     }
@@ -400,8 +400,8 @@ export async function main(): Promise<void> {
     const stopped = await stopRunningDaemon({ socketPath })
     console.log(
       stopped
-        ? `Stopped dsh-tui daemon (${socketPath}).`
-        : `dsh-tui daemon is not running (${socketPath}).`,
+        ? `Stopped deesh daemon (${socketPath}).`
+        : `deesh daemon is not running (${socketPath}).`,
     )
     return
   }

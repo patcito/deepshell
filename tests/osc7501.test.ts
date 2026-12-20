@@ -28,17 +28,17 @@ function parseOsc7501(frame: string): Record<string, string> {
 
 describe("Terminal status signals (OSC 7501, Kitty OSC 99, OSC 9;4, OSC 0)", () => {
   it("formats colon-separated OSC 7501 frames with Base64 title/msg and ST terminator", () => {
-    assert.equal(formatOsc7501({ state: "idle" }), "\x1b]7501;state=idle:app=dsh-tui\x1b\\")
+    assert.equal(formatOsc7501({ state: "idle" }), "\x1b]7501;state=idle:app=deesh\x1b\\")
     assert.equal(formatOsc7501({ state: "clear" }), "\x1b]7501;state=clear\x1b\\")
 
     const working = formatOsc7501({ state: "working", msg: "Fix auth bug" })
     assert.equal(
       working,
-      `\x1b]7501;state=working:app=dsh-tui:msg=${b64("Fix auth bug")}\x1b\\`,
+      `\x1b]7501;state=working:app=deesh:msg=${b64("Fix auth bug")}\x1b\\`,
     )
     const parsedWorking = parseOsc7501(working)
     assert.equal(parsedWorking.state, "working")
-    assert.equal(parsedWorking.app, "dsh-tui")
+    assert.equal(parsedWorking.app, "deesh")
     assert.equal(Buffer.from(parsedWorking.msg!, "base64").toString("utf8"), "Fix auth bug")
 
     const blockedPerm = formatOsc7501({
@@ -48,7 +48,7 @@ describe("Terminal status signals (OSC 7501, Kitty OSC 99, OSC 9;4, OSC 0)", () 
     })
     assert.equal(
       blockedPerm,
-      `\x1b]7501;state=blocked:kind=permission:app=dsh-tui:msg=${b64("approve shell_exec: npm test")}\x1b\\`,
+      `\x1b]7501;state=blocked:kind=permission:app=deesh:msg=${b64("approve shell_exec: npm test")}\x1b\\`,
     )
     const parsedBlocked = parseOsc7501(blockedPerm)
     assert.equal(parsedBlocked.kind, "permission")
@@ -71,27 +71,27 @@ describe("Terminal status signals (OSC 7501, Kitty OSC 99, OSC 9;4, OSC 0)", () 
     const done = formatOsc7501({ state: "done", msg: "All 55 tests passed" })
     assert.equal(
       done,
-      `\x1b]7501;state=done:app=dsh-tui:msg=${b64("All 55 tests passed")}\x1b\\`,
+      `\x1b]7501;state=done:app=deesh:msg=${b64("All 55 tests passed")}\x1b\\`,
     )
 
     const err = formatOsc7501({ state: "error", msg: "Request timed out" })
     assert.equal(
       err,
-      `\x1b]7501;state=error:app=dsh-tui:msg=${b64("Request timed out")}\x1b\\`,
+      `\x1b]7501;state=error:app=deesh:msg=${b64("Request timed out")}\x1b\\`,
     )
   })
 
   it("formats Kitty OSC 99 two-chunk notifications, OSC 9;4 progress, and OSC 0 title", () => {
     const n = formatKittyOsc99({
       id: "dsh-1",
-      title: "dsh-tui: approval required",
+      title: "deesh: approval required",
       body: "approve shell_exec: git status",
       urgency: 2,
       when: "unfocused",
     })
     assert.equal(
       n,
-      "\x1b]99;i=dsh-1:d=0:p=title:o=unfocused:u=2;dsh-tui: approval required\x1b\\" +
+      "\x1b]99;i=dsh-1:d=0:p=title:o=unfocused:u=2;deesh: approval required\x1b\\" +
         "\x1b]99;i=dsh-1:d=1:p=body:o=unfocused:u=2;approve shell_exec: git status\x1b\\",
     )
 
@@ -99,7 +99,7 @@ describe("Terminal status signals (OSC 7501, Kitty OSC 99, OSC 9;4, OSC 0)", () 
     assert.equal(formatOsc9Progress("clear"), "\x1b]9;4;0;0\x07")
     assert.equal(formatOsc9Progress("error"), "\x1b]9;4;2;100\x07")
     assert.equal(formatOsc9Progress("pause"), "\x1b]9;4;4;0\x07")
-    assert.equal(formatOsc0Title("dsh-tui — working"), "\x1b]0;dsh-tui — working\x07")
+    assert.equal(formatOsc0Title("deesh — working"), "\x1b]0;deesh — working\x07")
   })
 
   it("sanitizes control chars and newlines, and caps long messages", () => {
@@ -123,17 +123,17 @@ describe("Terminal status signals (OSC 7501, Kitty OSC 99, OSC 9;4, OSC 0)", () 
     enabled.emit({ state: "working", msg: "running tests" })
     assert.ok(
       written.includes(
-        `\x1b]7501;state=working:app=dsh-tui:msg=${b64("running tests")}\x1b\\`,
+        `\x1b]7501;state=working:app=deesh:msg=${b64("running tests")}\x1b\\`,
       ),
     )
     assert.ok(written.includes("\x1b]9;4;3;0\x07"))
-    assert.ok(written.includes("\x1b]0;dsh-tui — running tests\x07"))
+    assert.ok(written.includes("\x1b]0;deesh — running tests\x07"))
 
     written.length = 0
     enabled.emit({ state: "blocked", kind: "permission", msg: "approve shell_exec" })
     assert.ok(
       written.includes(
-        `\x1b]7501;state=blocked:kind=permission:app=dsh-tui:msg=${b64("approve shell_exec")}\x1b\\`,
+        `\x1b]7501;state=blocked:kind=permission:app=deesh:msg=${b64("approve shell_exec")}\x1b\\`,
       ),
     )
     assert.ok(written.includes("\x1b]9;4;4;0\x07"))
@@ -143,7 +143,7 @@ describe("Terminal status signals (OSC 7501, Kitty OSC 99, OSC 9;4, OSC 0)", () 
     enabled.emit({ state: "done", msg: "All green" })
     assert.ok(
       written.includes(
-        `\x1b]7501;state=done:app=dsh-tui:msg=${b64("All green")}\x1b\\`,
+        `\x1b]7501;state=done:app=deesh:msg=${b64("All green")}\x1b\\`,
       ),
     )
     assert.ok(written.includes("\x1b]9;4;0;0\x07"))

@@ -54,7 +54,7 @@ function parseDaemonArgs(argv: readonly string[]): {
 }
 
 async function run(): Promise<void> {
-  process.title = "dsh-tui-daemon"
+  process.title = "deesh-daemon"
   const opts = parseDaemonArgs(process.argv.slice(2))
   const resolvedBin = resolveDshBinary({ explicitBin: opts.bin })
   const createClient = (): SubprocessHarnessClient =>

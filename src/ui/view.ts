@@ -346,7 +346,7 @@ export function createView(controller: TuiController): (frame: Frame) => void {
         value: state.draft,
         placeholder: hasModal
           ? "Respond to the active dialog..."
-          : "Ask DeepSeek Harness anything · /help for commands",
+          : "Ask DeepShell anything · /help for commands",
         onValueChange: (value, details) => {
           const previousDraft = state.draft
           if (details.reason !== "imperative") {
@@ -443,7 +443,7 @@ export function createView(controller: TuiController): (frame: Frame) => void {
         if (!header || !transcript || !attachBar || !promptCard || !drawerArea || !footer) return
 
         // ── Header Bar ──────────────────────────────────────────────────────
-        let hx = text(frame, 2, header.y, "◆ dsh-tui", accent)
+        let hx = text(frame, 2, header.y, "◆ DeepShell", accent)
         if (state.connectionMode) {
           hx = text(
             frame,
@@ -634,7 +634,7 @@ export function createView(controller: TuiController): (frame: Frame) => void {
         if (state.entries.length === 0) {
           lines.push([])
           lines.push([
-            { text: "DeepSeek Harness TUI ", style: accent },
+            { text: "DeepShell (deesh) ", style: accent },
             { text: state.mock ? "(mock demo mode)" : `(${state.provider}/${state.model})`, style: muted },
           ])
           lines.push([

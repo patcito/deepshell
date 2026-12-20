@@ -27,7 +27,7 @@ function normalizeInput(input: string | SdkPromptContentBlock[]): SdkPromptConte
 
 /**
  * `HarnessClientLike` implementation over a local Unix domain socket connecting
- * to the detached `dsh-tui` daemon. Calling `close()` detaches cleanly without
+ * to the detached `deesh` daemon. Calling `close()` detaches cleanly without
  * killing the daemon or cancelling in-flight turns.
  */
 export class SocketHarnessClient implements HarnessClientLike {
@@ -110,7 +110,7 @@ export class SocketHarnessClient implements HarnessClientLike {
 
     await this.connectTask
     if (!this.transport) {
-      throw new TransportClosedError("Failed to connect to dsh-tui daemon")
+      throw new TransportClosedError("Failed to connect to deesh daemon")
     }
     return this.transport
   }
