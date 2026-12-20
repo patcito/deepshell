@@ -168,25 +168,30 @@ export function parseCliArgs(
 
 async function resolveClient(options: CliOptions): Promise<{
   client: HarnessClientLike
+  clientFactory: () => HarnessClientLike
   connectionMode: string
   startupNotice?: string
 }> {
   if (options.mock) {
-    return { client: new MockHarnessClient(), connectionMode: "mock" }
+    const factory = (): HarnessClientLike => new MockHarnessClient()
+    return { client: factory(), clientFactory: factory, connectionMode: "mock" }
   }
 
   // Explicit --url / DSH_URL attaches directly over HTTP JSON-RPC.
   if (options.url && !options.spawn) {
+    const url = options.url
     const hostPort = (() => {
       try {
-        const u = new URL(options.url)
+        const u = new URL(url)
         return u.port ? `${u.hostname}:${u.port}` : u.hostname
       } catch {
-        return options.url
+        return url
       }
     })()
+    const factory = (): HarnessClientLike => new HttpHarnessClient({ url, token: options.token })
     return {
-      client: new HttpHarnessClient({ url: options.url, token: options.token }),
+      client: factory(),
+      clientFactory: factory,
       connectionMode: `attached:${hostPort}`,
     }
   }
@@ -198,8 +203,11 @@ async function resolveClient(options: CliOptions): Promise<{
     const probe = await detectRunningDsh({ url: DEFAULT_DSH_WEB_URL })
     if (probe.detected) {
       if (probe.kind === "http-jsonrpc") {
+        const factory = (): HarnessClientLike =>
+          new HttpHarnessClient({ url: probe.url, token: options.token })
         return {
-          client: new HttpHarnessClient({ url: probe.url, token: options.token }),
+          client: factory(),
+          clientFactory: factory,
           connectionMode: `attached:${probe.hostPort}`,
         }
       }
@@ -211,20 +219,25 @@ async function resolveClient(options: CliOptions): Promise<{
   }
 
   const resolvedBin = resolveDshBinary({ explicitBin: options.bin })
-  return {
-    client: new SubprocessHarnessClient({
+  const factory = (): HarnessClientLike =>
+    new SubprocessHarnessClient({
       bin: resolvedBin,
       profile: options.profile,
       cwd: options.cwd,
       patches: options.patches,
       ...(options.dshHome ? { dshHome: options.dshHome } : {}),
-    }),
+    })
+  return {
+    client: factory(),
+    clientFactory: factory,
     connectionMode,
     ...(startupNotice ? { startupNotice } : {}),
   }
 }
 
 async function main(): Promise<void> {
+  process.title = "dsh-tui"
+
   let options: CliOptions
   try {
     options = parseCliArgs(process.argv.slice(2))
@@ -244,10 +257,11 @@ async function main(): Promise<void> {
     return
   }
 
-  const { client, connectionMode, startupNotice } = await resolveClient(options)
+  const { client, clientFactory, connectionMode, startupNotice } = await resolveClient(options)
 
   await startTuiApp({
     client,
+    clientFactory,
     cwd: options.cwd,
     provider: options.provider,
     model: options.model,

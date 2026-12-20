@@ -16,10 +16,43 @@ import {
   wrap,
 } from "tui"
 import type { ApprovalOutcome, SdkUserQuestionResult } from "../protocol/index.ts"
-import type { TuiState } from "../state/index.ts"
+import type { PermissionMode, TuiState } from "../state/index.ts"
 import { COLORS } from "./theme.ts"
 
 const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+export const MODEL_PRESETS: readonly { value: string; label: string; provider: string; model: string }[] = [
+  {
+    value: "deepseek-account/deepseek-flash",
+    label: "deepseek-flash (DeepSeek Account · no API key)",
+    provider: "deepseek-account",
+    model: "deepseek-flash",
+  },
+  {
+    value: "deepseek-account/deepseek-v4-pro",
+    label: "deepseek-v4-pro (DeepSeek Account · no API key)",
+    provider: "deepseek-account",
+    model: "deepseek-v4-pro",
+  },
+  {
+    value: "deepseek-official/deepseek-flash",
+    label: "deepseek-flash (API key · deepseek-official)",
+    provider: "deepseek-official",
+    model: "deepseek-flash",
+  },
+  {
+    value: "deepseek-official/deepseek-v4-flash",
+    label: "deepseek-v4-flash (API key · deepseek-official)",
+    provider: "deepseek-official",
+    model: "deepseek-v4-flash",
+  },
+  {
+    value: "deepseek-official/deepseek-reasoner",
+    label: "deepseek-reasoner (API key · deepseek-official)",
+    provider: "deepseek-official",
+    model: "deepseek-reasoner",
+  },
+]
 
 export interface TuiController {
   getState(): TuiState
@@ -29,6 +62,11 @@ export interface TuiController {
   resolveQuestion(requestId: string, result: SdkUserQuestionResult): void
   selectSession(sessionId: string): void
   closeSessionsDialog(): void
+  selectMode(mode: PermissionMode | "plan"): void
+  cycleMode(): void
+  closeModeDialog(): void
+  selectModel(provider: string, model: string): void
+  closeModelDialog(): void
   toggleThinking(): void
   toggleTools(): void
   quit(): void
@@ -98,6 +136,27 @@ export function createKeyHandler(controller: TuiController): (key: Key, frame: F
       return false
     }
 
+    if (state.modeDialogOpen) {
+      if (matchesShortcut(key, "escape")) {
+        controller.closeModeDialog()
+        return true
+      }
+      return false
+    }
+
+    if (state.modelDialogOpen) {
+      if (matchesShortcut(key, "escape")) {
+        controller.closeModelDialog()
+        return true
+      }
+      return false
+    }
+
+    if (matchesShortcut(key, "alt+m") || matchesShortcut(key, "shift+tab")) {
+      controller.cycleMode()
+      return true
+    }
+
     if (matchesShortcut(key, "ctrl+t")) {
       controller.toggleThinking()
       return true
@@ -117,6 +176,8 @@ export function createView(controller: TuiController): (frame: Frame) => void {
   let highlightedApprovalAction: ApprovalOutcome = "allowed-once"
   let highlightedSessionId = ""
   let highlightedQuestionOption = ""
+  let highlightedMode = "workspace-write"
+  let highlightedModel = ""
 
   return (frame: Frame) => {
     markdown ??= createMarkdown(frame.styles, frame.theme)
@@ -140,7 +201,9 @@ export function createView(controller: TuiController): (frame: Frame) => void {
     const hasModal =
       state.pendingApprovals.length > 0 ||
       state.pendingQuestions.length > 0 ||
-      state.sessionsDialogOpen
+      state.sessionsDialogOpen ||
+      state.modeDialogOpen ||
+      state.modelDialogOpen
 
     Textarea.Root(
       frame,
@@ -183,7 +246,13 @@ export function createView(controller: TuiController): (frame: Frame) => void {
             state.mock ? warn : state.connectionMode.startsWith("attached:") ? good : muted,
           )
         }
+        const modeTag = state.planMode
+          ? "PLAN"
+          : state.permissionMode === "danger-full-access"
+            ? "full-access"
+            : state.permissionMode
         hx = text(frame, hx + 2, header.y, state.model, accentSoft)
+        hx = text(frame, hx + 2, header.y, `[${modeTag}]`, state.planMode ? thinkingStyle : state.permissionMode === "danger-full-access" ? warn : muted)
         hx = text(frame, hx + 2, header.y, `session:${shortId(state.sessionId)}`, muted)
 
         const statusBadge =
@@ -403,7 +472,7 @@ export function createView(controller: TuiController): (frame: Frame) => void {
           text(frame, 2, footer.y, truncate(state.statusMessage, contentCols), muted)
         } else {
           const hint =
-            "enter send · shift+enter newline · ctrl+t thinking · ctrl+o tools · /help · ctrl+c quit"
+            "enter send · alt+m mode · ctrl+t thinking · ctrl+o tools · /help · ctrl+c quit"
           text(frame, 2, footer.y, truncate(hint, contentCols), muted)
         }
 
@@ -598,6 +667,128 @@ export function createView(controller: TuiController): (frame: Frame) => void {
                   (menu) => Listbox.Content(menu, { ...content.rect, y, rows: 6 }),
                 )
                 text(frame, x + 1, y + 7, truncate("↑↓ select · enter switch · esc close", innerWidth), muted)
+              },
+            ),
+        )
+
+        // ── Mode Switcher Modal (/mode) ─────────────────────────────────────
+        const showMode =
+          approval === undefined &&
+          questionReq === undefined &&
+          !showSessions &&
+          state.modeDialogOpen
+        Dialog.Root(
+          frame,
+          {
+            id: "mode-dialog",
+            open: showMode,
+            title: " Switch Mode ",
+            onOpenChange: (open) => {
+              if (!open) controller.closeModeDialog()
+            },
+          },
+          (dialogRoot) =>
+            Dialog.Content(
+              dialogRoot,
+              center(frame.rect, Math.min(62, totalCols - 4), 10),
+              (content) => {
+                if (!showMode) return
+                const { x, y, columns } = content.rect
+                const innerWidth = Math.max(10, columns - 2)
+                const modeItems: { value: PermissionMode | "plan"; label: string }[] = [
+                  {
+                    value: "workspace-write",
+                    label: `${state.permissionMode === "workspace-write" && !state.planMode ? "● " : "  "}workspace-write — edit workspace, ask approvals`,
+                  },
+                  {
+                    value: "read-only",
+                    label: `${state.permissionMode === "read-only" && !state.planMode ? "● " : "  "}read-only — inspect only, ask approvals`,
+                  },
+                  {
+                    value: "danger-full-access",
+                    label: `${state.permissionMode === "danger-full-access" && !state.planMode ? "● " : "  "}danger-full-access — full access, auto-approve`,
+                  },
+                  {
+                    value: "plan",
+                    label: `${state.planMode ? "● " : "  "}plan — toggle plan mode (/plan)`,
+                  },
+                ]
+                Listbox.Root(
+                  frame,
+                  {
+                    id: "mode-list",
+                    label: "Mode",
+                    items: modeItems,
+                    typeahead: false,
+                    highlighted: highlightedMode,
+                    onHighlight: (value) => {
+                      highlightedMode = value
+                    },
+                    onValueChange: (value) => {
+                      controller.selectMode(value as PermissionMode | "plan")
+                    },
+                  },
+                  (menu) => Listbox.Content(menu, { ...content.rect, y, rows: 5 }),
+                )
+                text(frame, x + 1, y + 7, truncate("↑↓ select · enter apply · esc close", innerWidth), muted)
+              },
+            ),
+        )
+
+        // ── Model Switcher Modal (/model) ───────────────────────────────────
+        const showModel =
+          approval === undefined &&
+          questionReq === undefined &&
+          !showSessions &&
+          !showMode &&
+          state.modelDialogOpen
+        Dialog.Root(
+          frame,
+          {
+            id: "model-dialog",
+            open: showModel,
+            title: " Switch Model ",
+            onOpenChange: (open) => {
+              if (!open) controller.closeModelDialog()
+            },
+          },
+          (dialogRoot) =>
+            Dialog.Content(
+              dialogRoot,
+              center(frame.rect, Math.min(64, totalCols - 4), 11),
+              (content) => {
+                if (!showModel) return
+                const { x, y, columns } = content.rect
+                const innerWidth = Math.max(10, columns - 2)
+                const currentKey = `${state.provider}/${state.model}`
+                const items = MODEL_PRESETS.map((p) => ({
+                  value: p.value,
+                  label: `${p.value === currentKey ? "● " : "  "}${p.label}`,
+                }))
+                if (!items.some((i) => i.value === highlightedModel)) {
+                  highlightedModel = items.find((i) => i.value === currentKey)?.value ?? items[0]?.value ?? ""
+                }
+                Listbox.Root(
+                  frame,
+                  {
+                    id: "model-list",
+                    label: "Model",
+                    items,
+                    typeahead: false,
+                    highlighted: highlightedModel,
+                    onHighlight: (value) => {
+                      highlightedModel = value
+                    },
+                    onValueChange: (value) => {
+                      const preset = MODEL_PRESETS.find((p) => p.value === value)
+                      if (preset) {
+                        controller.selectModel(preset.provider, preset.model)
+                      }
+                    },
+                  },
+                  (menu) => Listbox.Content(menu, { ...content.rect, y, rows: 6 }),
+                )
+                text(frame, x + 1, y + 8, truncate("↑↓ select · enter switch · esc close", innerWidth), muted)
               },
             ),
         )

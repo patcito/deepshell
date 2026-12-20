@@ -21,6 +21,8 @@ function setupUiTest() {
   const submitted: string[] = []
   const resolvedApprovals: Array<{ id: string; outcome: ApprovalOutcome }> = []
   const resolvedQuestions: Array<{ requestId: string; result: SdkUserQuestionResult }> = []
+  const selectedModes: string[] = []
+  const selectedModels: string[] = []
   let quitCalled = false
 
   const controller: TuiController = {
@@ -45,6 +47,29 @@ function setupUiTest() {
     },
     closeSessionsDialog: () => {
       state = reduceState(state, { type: "set_sessions_dialog", open: false })
+    },
+    selectMode: (mode) => {
+      selectedModes.push(mode)
+      if (mode === "plan") {
+        state = reduceState(state, { type: "set_plan_mode", active: !state.planMode })
+      } else {
+        state = reduceState(state, { type: "set_permission_mode", mode })
+      }
+    },
+    cycleMode: () => {
+      const next = state.permissionMode === "workspace-write" ? "read-only" : "workspace-write"
+      selectedModes.push(next)
+      state = reduceState(state, { type: "set_permission_mode", mode: next })
+    },
+    closeModeDialog: () => {
+      state = reduceState(state, { type: "set_mode_dialog", open: false })
+    },
+    selectModel: (provider, model) => {
+      selectedModels.push(`${provider}/${model}`)
+      state = reduceState(state, { type: "set_model", provider, model })
+    },
+    closeModelDialog: () => {
+      state = reduceState(state, { type: "set_model_dialog", open: false })
     },
     toggleThinking: () => {
       state = reduceState(state, { type: "toggle_thinking" })
@@ -76,6 +101,8 @@ function setupUiTest() {
     submitted,
     resolvedApprovals,
     resolvedQuestions,
+    selectedModes,
+    selectedModels,
     wasQuitCalled: () => quitCalled,
   }
 }
@@ -190,5 +217,24 @@ describe("vercel-labs/tui view & interactions", () => {
     )
     ctx.app.press("n")
     assert.deepEqual(ctx.resolvedApprovals[1], { id: "ap_2", outcome: "rejected" })
+  })
+
+  it("cycles mode with Alt+M and renders mode & model dialogs", () => {
+    const ctx = setupUiTest()
+    assert.match(ctx.app.screen().join("\n"), /\[workspace-write\]/)
+
+    ctx.app.press("alt+m")
+    assert.deepEqual(ctx.selectedModes, ["read-only"])
+    assert.match(ctx.app.screen().join("\n"), /\[read-only\]/)
+
+    ctx.setState(reduceState(ctx.getState(), { type: "set_mode_dialog", open: true }))
+    assert.match(ctx.app.screen().join("\n"), /Switch Mode/)
+    ctx.app.press("escape")
+    assert.equal(ctx.getState().modeDialogOpen, false)
+
+    ctx.setState(reduceState(ctx.getState(), { type: "set_model_dialog", open: true }))
+    assert.match(ctx.app.screen().join("\n"), /Switch Model/)
+    ctx.app.press("escape")
+    assert.equal(ctx.getState().modelDialogOpen, false)
   })
 })

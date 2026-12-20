@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import type { ContentBlock, SessionEvent, TokenUsage } from "../protocol/index.ts"
 import type {
   LocalSlashCommand,
+  PermissionMode,
   SessionSummary,
   TokenTotals,
   TranscriptEntry,
@@ -28,6 +29,8 @@ export function createInitialState(options: InitialStateOptions): TuiState {
     cwd: options.cwd,
     mock: options.mock,
     connectionMode: options.connectionMode ?? (options.mock ? "mock" : "sdk-stdio"),
+    permissionMode: "workspace-write",
+    planMode: false,
     sessionId: options.sessionId,
     sessionStatus: "idle",
     sessions: [
@@ -45,6 +48,8 @@ export function createInitialState(options: InitialStateOptions): TuiState {
     pendingApprovals: [],
     pendingQuestions: [],
     sessionsDialogOpen: false,
+    modeDialogOpen: false,
+    modelDialogOpen: false,
     draft: "",
     statusMessage: null,
     lastError: null,
@@ -52,8 +57,12 @@ export function createInitialState(options: InitialStateOptions): TuiState {
 }
 
 export const HELP_TEXT = [
-  "### Local TUI Commands",
+  "### TUI Commands",
   "- `/help` — Show this help",
+  "- `/mode [preset]` (`Alt+M`) — Switch permission/plan mode (`workspace-write`, `read-only`, `danger-full-access`, `plan`)",
+  "- `/model [provider/model]` — Switch active model/provider",
+  "- `/plugin [list|install <pkg>]` — Manage plugins via `dsh`'s `plugin_manager` tool",
+  "- `/mcp [list]` — Inspect MCP servers loaded from `~/.dsh`",
   "- `/new` — Start a fresh session",
   "- `/sessions` — Open the session switcher",
   "- `/toggle-thinking` (`Ctrl+T`) — Show/hide reasoning blocks",
@@ -62,12 +71,18 @@ export const HELP_TEXT = [
   "- `/clear` — Clear the local transcript viewport",
   "- `/quit` (`/exit`) — Shut down `dsh` and exit",
   "",
-  "Any other `/command` is forwarded directly to `dsh` via `session/query`.",
+  "### Native `dsh` Protocol Commands (forwarded via `session/query`)",
+  "- `/permission <read-only|workspace-write|danger-full-access>` — Change sandbox & approval preset",
+  "- `/plan [task]` — Enter or run in plan mode",
+  "- `/compact` — Compact conversation history",
+  "- `/goal [objective]` — Start or manage an autonomous goal loop",
+  "- `/btw <question>` — Ask a quick side question (passed directly to `dsh`)",
 ].join("\n")
 
 /**
  * Parse TUI-local slash commands. Returns `null` if the input should be sent
- * to `dsh` via `session/query` (including native `dsh` slash commands).
+ * directly to `dsh` via `session/query` (including `/permission`, `/plan`,
+ * `/compact`, `/goal`, `/btw`, and any custom plugin commands).
  */
 export function parseLocalSlashCommand(raw: string): LocalSlashCommand | null {
   const trimmed = raw.trim()
@@ -81,6 +96,18 @@ export function parseLocalSlashCommand(raw: string): LocalSlashCommand | null {
       return { kind: "new" }
     case "/sessions":
       return { kind: "sessions" }
+    case "/mode":
+      return { kind: "mode", ...(arg ? { target: arg } : {}) }
+    case "/model":
+      return { kind: "model", ...(arg ? { target: arg } : {}) }
+    case "/plugin":
+    case "/plugins":
+      return { kind: "plugin", ...(arg ? { args: arg } : {}) }
+    case "/mcp":
+      return { kind: "mcp", ...(arg ? { args: arg } : {}) }
+    case "/stop":
+    case "/cancel":
+      return { kind: "stop" }
     case "/toggle-thinking":
     case "/thinking":
       return { kind: "toggle-thinking" }
@@ -364,6 +391,30 @@ function reduceSessionEvent(state: TuiState, sessionId: string, event: SessionEv
       return { ...state, cwd: data.cwd }
     }
 
+    case "plan/mode": {
+      const data = event.data as { active?: boolean }
+      if (typeof data?.active !== "boolean") return state
+      return {
+        ...state,
+        planMode: data.active,
+        statusMessage: data.active ? "Plan mode active" : "Exited plan mode",
+      }
+    }
+
+    case "permission/preset":
+    case "sandbox/mode": {
+      const data = event.data as { preset?: string; mode?: string }
+      const next = data?.preset ?? data?.mode
+      if (next === "read-only" || next === "workspace-write" || next === "danger-full-access") {
+        return {
+          ...state,
+          permissionMode: next,
+          statusMessage: `Permission mode: ${next}`,
+        }
+      }
+      return state
+    }
+
     default:
       return state
   }
@@ -595,6 +646,37 @@ export function reduceState(state: TuiState, action: TuiAction): TuiState {
 
     case "set_sessions_dialog":
       return { ...state, sessionsDialogOpen: action.open }
+
+    case "set_mode_dialog":
+      return { ...state, modeDialogOpen: action.open }
+
+    case "set_model_dialog":
+      return { ...state, modelDialogOpen: action.open }
+
+    case "set_permission_mode":
+      return {
+        ...state,
+        permissionMode: action.mode,
+        modeDialogOpen: false,
+        statusMessage: `Permission mode: ${action.mode}`,
+      }
+
+    case "set_plan_mode":
+      return {
+        ...state,
+        planMode: action.active,
+        modeDialogOpen: false,
+        statusMessage: action.active ? "Plan mode active" : "Exited plan mode",
+      }
+
+    case "set_model":
+      return {
+        ...state,
+        provider: action.provider,
+        model: action.model,
+        modelDialogOpen: false,
+        statusMessage: `Switched model to ${action.provider}/${action.model}`,
+      }
 
     case "set_cwd":
       return {

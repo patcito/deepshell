@@ -79,6 +79,7 @@ node src/index.ts --session <session-id> --resume
 | --- | --- |
 | `Enter` | Send prompt or slash command |
 | `Shift+Enter` | Insert newline in prompt input |
+| `Alt+M` | Cycle permission mode (`workspace-write` → `read-only` → `danger-full-access`) |
 | `Ctrl+T` | Toggle reasoning/thinking blocks |
 | `Ctrl+O` | Toggle tool-call cards |
 | `y` / `n` / `c` / `Esc` | Allow once / Reject / Cancel in approval modal (or `↑`/`↓` + `Enter`) |
@@ -89,7 +90,11 @@ node src/index.ts --session <session-id> --resume
 
 | Command | Description |
 | --- | --- |
-| `/help` | Show local TUI commands |
+| `/help` | Show TUI & native `dsh` protocol commands |
+| `/mode [preset]` | Open mode picker or switch directly (`workspace-write`, `read-only`, `danger-full-access`, `plan`) |
+| `/model [provider/model]` | Open model picker or switch live provider/model route |
+| `/plugin [list\|install <pkg>]` | Manage plugins via `dsh`'s `plugin_manager` tool |
+| `/mcp [list]` | Inspect MCP servers loaded from `~/.dsh` |
 | `/new` | Start a new session |
 | `/sessions` | Open the session switcher modal |
 | `/toggle-thinking` | Show or hide reasoning blocks |
@@ -98,7 +103,16 @@ node src/index.ts --session <session-id> --resume
 | `/clear` | Clear the local transcript viewport |
 | `/quit` (`/exit`) | Shut down `dsh` and exit |
 
-Any other `/command` (such as native `dsh` commands like `/compact` or `/plan`) is forwarded directly to `dsh` via `session/query`.
+Native `dsh` protocol commands (`/permission <preset>`, `/plan [task]`, `/compact`, `/goal [objective]`) and side prompts like `/btw <question>` are forwarded directly to `dsh` via `session/query`.
+
+## Terminal Status & Notifications (OSC 7501 + Kitty OSC 99 + OSC 9;4)
+
+`dsh-tui` sets `process.title = "dsh-tui"` and emits standard terminal signals to TTY stdout (picked up automatically by Ghostty, Kitty, and compatible terminals):
+- **OSC 7501**: Structured agent state (`idle`, `working`, `blocked` with `kind=permission|question`, `done`, `error`)
+- **Kitty OSC 99**: Two-chunk desktop notifications (`title` + `body`, `o=unfocused`, `u=1` on completion, `u=2` on approval/question/error)
+- **OSC 9;4**: Indeterminate progress while running, paused on approval, error on failure, cleared on completion/idle
+- **OSC 0**: Live window title updates (`dsh-tui — <activity>`)
+- **Kitty keyboard protocol**: Negotiated automatically by `vercel-labs/tui` (`Shift+Enter`, `Shift+Tab`, etc.)
 
 ## Protocol Implementation (`deepseek-ai/deepseek-harness`)
 

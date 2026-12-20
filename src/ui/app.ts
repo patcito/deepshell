@@ -11,14 +11,24 @@ import {
   HELP_TEXT,
   parseLocalSlashCommand,
   reduceState,
+  type PermissionMode,
   type TuiAction,
   type TuiState,
 } from "../state/index.ts"
+import { createOscStatusEmitter, type OscStatusEmitter } from "./osc7501.ts"
 import { dshTheme } from "./theme.ts"
 import { createKeyHandler, createView, type TuiController } from "./view.ts"
 
+const PERMISSION_CYCLE: readonly PermissionMode[] = [
+  "workspace-write",
+  "read-only",
+  "danger-full-access",
+]
+
 export interface StartTuiAppOptions {
   client: HarnessClientLike
+  /** Optional factory to spawn a fresh client when switching provider/model via `/model`. */
+  clientFactory?: () => HarnessClientLike
   cwd: string
   provider: string
   model: string
@@ -27,10 +37,36 @@ export interface StartTuiAppOptions {
   mock: boolean
   connectionMode?: string
   startupNotice?: string
+  osc?: OscStatusEmitter
+}
+
+function parseModeTarget(raw: string): PermissionMode | "plan" | null {
+  switch (raw.trim().toLowerCase()) {
+    case "workspace-write":
+    case "default":
+    case "write":
+      return "workspace-write"
+    case "read-only":
+    case "readonly":
+    case "ro":
+      return "read-only"
+    case "danger-full-access":
+    case "full":
+    case "full-access":
+    case "yolo":
+    case "auto":
+      return "danger-full-access"
+    case "plan":
+      return "plan"
+    default:
+      return null
+  }
 }
 
 export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
   const initialSessionId = options.sessionId ?? `session-${randomUUID().replaceAll("-", "").slice(0, 12)}`
+  const osc = options.osc ?? createOscStatusEmitter()
+  let activeClient: HarnessClientLike = options.client
   let state: TuiState = createInitialState({
     sessionId: initialSessionId,
     cwd: options.cwd,
@@ -53,53 +89,181 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
   let redrawFn: () => void = () => {}
   let stopFn: () => void = () => {}
   let shuttingDown = false
+  let reinitializing = false
+  let lastPromptSummary = ""
+  let unsubNotify: () => void = () => {}
+  let unsubExit: () => void = () => {}
 
   const dispatch = (action: TuiAction): void => {
     state = reduceState(state, action)
     redrawFn()
   }
 
-  const unsubNotify = options.client.onNotification((notification) => {
-    dispatch({ type: "notification", notification })
-  })
+  const bindClient = (client: HarnessClientLike): void => {
+    unsubNotify()
+    unsubExit()
+    activeClient = client
 
-  const unsubExit = options.client.onExit((info) => {
-    if (shuttingDown) return
-    const reason = info.error
-      ? `Runtime failed: ${info.error.message}`
-      : `Runtime exited (code=${String(info.code)}, signal=${String(info.signal)})`
-    dispatch({ type: "runtime_exited", message: reason })
-  })
+    unsubNotify = client.onNotification((notification) => {
+      dispatch({ type: "notification", notification })
 
-  options.client.onApprovalRequest(
-    (params) =>
-      new Promise<ApprovalRequestResult>((resolve) => {
-        const id = `appr_${randomUUID().slice(0, 8)}`
-        approvalResolvers.set(id, resolve)
-        dispatch({ type: "approval_requested", approval: { ...params, id } })
-      }),
-  )
-
-  options.client.onUserQuestion(
-    (params, { signal }) =>
-      new Promise<SdkUserQuestionResult>((resolve) => {
-        const onAbort = (): void => {
-          questionResolvers.delete(params.requestId)
-          dispatch({ type: "question_cancelled", requestId: params.requestId })
-          resolve({ cancelled: true })
+      if (notification.method === "session.event" && notification.params.sessionId === state.sessionId) {
+        const ev = notification.params.event
+        if (ev.type === "turn/start") {
+          osc.emit({ state: "working", msg: lastPromptSummary || "Running turn" })
+        } else if (ev.type === "turn/end") {
+          const reason = (ev.data as { reason?: { kind?: string; error?: { message?: string } } })?.reason
+          if (reason?.kind === "error") {
+            osc.emit({ state: "error", msg: reason.error?.message ?? "Turn failed" })
+          } else {
+            const lastAssistant = [...state.entries].reverse().find((e) => e.kind === "assistant")
+            const summary =
+              lastAssistant?.kind === "assistant"
+                ? lastAssistant.text.split("\n")[0] ?? "Turn completed"
+                : "Turn completed"
+            osc.emit({ state: "done", msg: summary })
+          }
         }
-        if (signal.aborted) {
-          onAbort()
-          return
-        }
-        signal.addEventListener("abort", onAbort, { once: true })
-        questionResolvers.set(params.requestId, (result) => {
-          signal.removeEventListener("abort", onAbort)
-          resolve(result)
+      }
+    })
+
+    unsubExit = client.onExit((info) => {
+      if (shuttingDown || reinitializing) return
+      const reason = info.error
+        ? `Runtime failed: ${info.error.message}`
+        : `Runtime exited (code=${String(info.code)}, signal=${String(info.signal)})`
+      osc.emit({ state: "error", msg: reason })
+      dispatch({ type: "runtime_exited", message: reason })
+    })
+
+    client.onApprovalRequest(
+      (params) =>
+        new Promise<ApprovalRequestResult>((resolve) => {
+          const id = `appr_${randomUUID().slice(0, 8)}`
+          approvalResolvers.set(id, resolve)
+          osc.emit({
+            state: "blocked",
+            kind: "permission",
+            msg: `approve ${params.toolName}${params.reason ? `: ${params.reason}` : ""}`,
+          })
+          dispatch({ type: "approval_requested", approval: { ...params, id } })
+        }),
+    )
+
+    client.onUserQuestion(
+      (params, { signal }) =>
+        new Promise<SdkUserQuestionResult>((resolve) => {
+          const onAbort = (): void => {
+            questionResolvers.delete(params.requestId)
+            dispatch({ type: "question_cancelled", requestId: params.requestId })
+            resolve({ cancelled: true })
+          }
+          if (signal.aborted) {
+            onAbort()
+            return
+          }
+          signal.addEventListener("abort", onAbort, { once: true })
+          questionResolvers.set(params.requestId, (result) => {
+            signal.removeEventListener("abort", onAbort)
+            resolve(result)
+          })
+          const qText = params.questions[0]?.question ?? "Waiting for your answer"
+          osc.emit({ state: "blocked", kind: "question", msg: qText })
+          dispatch({ type: "question_requested", question: params })
+        }),
+    )
+  }
+
+  bindClient(activeClient)
+
+  const sendQueryToRuntime = async (text: string, recordUserEntry: boolean): Promise<void> => {
+    if (state.connection !== "ready") {
+      dispatch({ type: "system_notice", level: "warn", text: "Runtime is not ready yet." })
+      return
+    }
+    lastPromptSummary = text
+    if (recordUserEntry) {
+      dispatch({
+        type: "user_submitted",
+        id: `usr_${randomUUID().slice(0, 8)}`,
+        text,
+      })
+    }
+    try {
+      const res = await activeClient.query(state.sessionId, text)
+      if (res.kind === "command" && res.execution.result.text) {
+        dispatch({
+          type: "system_notice",
+          level: res.execution.result.kind === "error" ? "error" : "info",
+          text: res.execution.result.text,
         })
-        dispatch({ type: "question_requested", question: params })
-      }),
-  )
+      }
+    } catch (error) {
+      osc.emit({
+        state: "error",
+        msg: error instanceof Error ? error.message : String(error),
+      })
+      dispatch({
+        type: "system_notice",
+        level: "error",
+        text: `Query failed: ${error instanceof Error ? error.message : String(error)}`,
+      })
+    }
+  }
+
+  const applyModeChange = async (mode: PermissionMode | "plan"): Promise<void> => {
+    if (mode === "plan") {
+      dispatch({ type: "set_plan_mode", active: !state.planMode })
+      await sendQueryToRuntime("/plan", false)
+      return
+    }
+    dispatch({ type: "set_permission_mode", mode })
+    dispatch({ type: "set_plan_mode", active: false })
+    await sendQueryToRuntime(`/permission ${mode}`, false)
+  }
+
+  const switchModelRoute = async (provider: string, model: string): Promise<void> => {
+    dispatch({ type: "set_model", provider, model })
+    if (!options.clientFactory) {
+      dispatch({
+        type: "system_notice",
+        level: "info",
+        text: `Model updated to ${provider}/${model} (active on next runtime launch).`,
+      })
+      return
+    }
+    reinitializing = true
+    try {
+      await activeClient.close()
+      const nextClient = options.clientFactory()
+      bindClient(nextClient)
+      const initResult = await nextClient.initialize({
+        cwd: state.cwd,
+        provider,
+        model,
+        approvalRequests: true,
+        capabilities: { userQuestions: true },
+      })
+      dispatch({ type: "connected", serverInfo: initResult.serverInfo })
+      try {
+        await nextClient.resumeSession(state.sessionId, { permissionMode: state.permissionMode })
+      } catch {
+        // Fresh session with no persisted history yet is expected.
+      }
+      dispatch({
+        type: "system_notice",
+        level: "info",
+        text: `Switched live runtime to ${provider}/${model}.`,
+      })
+    } catch (error) {
+      dispatch({
+        type: "connection_error",
+        message: `Failed to switch model to ${provider}/${model}: ${error instanceof Error ? error.message : String(error)}`,
+      })
+    } finally {
+      reinitializing = false
+    }
+  }
 
   const handleSlashCommand = async (raw: string): Promise<boolean> => {
     const cmd = parseLocalSlashCommand(raw)
@@ -120,6 +284,83 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
         dispatch({ type: "set_sessions_dialog", open: true })
         return true
 
+      case "mode": {
+        if (!cmd.target) {
+          dispatch({ type: "set_mode_dialog", open: true })
+          return true
+        }
+        const parsed = parseModeTarget(cmd.target)
+        if (!parsed) {
+          dispatch({
+            type: "system_notice",
+            level: "warn",
+            text: `Unknown mode "${cmd.target}". Use: workspace-write, read-only, danger-full-access, or plan.`,
+          })
+          return true
+        }
+        await applyModeChange(parsed)
+        return true
+      }
+
+      case "model": {
+        if (!cmd.target) {
+          dispatch({ type: "set_model_dialog", open: true })
+          return true
+        }
+        const slashIdx = cmd.target.indexOf("/")
+        const provider = slashIdx > 0 ? cmd.target.slice(0, slashIdx) : state.provider
+        const model = slashIdx > 0 ? cmd.target.slice(slashIdx + 1) : cmd.target
+        await switchModelRoute(provider, model)
+        return true
+      }
+
+      case "plugin": {
+        const args = cmd.args?.trim()
+        if (!args) {
+          dispatch({
+            type: "system_notice",
+            level: "info",
+            text: [
+              "### Plugins in `dsh`",
+              "`dsh --profile sdk` exposes plugin management via the `plugin_manager` agent tool (requires approval).",
+              "- `/plugin list` — ask `dsh` to list installed plugins",
+              "- `/plugin install <package>` — ask `dsh` to install a plugin",
+              "- `/plugin remove <package>` — ask `dsh` to remove a plugin",
+            ].join("\n"),
+          })
+          return true
+        }
+        await sendQueryToRuntime(`Use plugin_manager to ${args}`, true)
+        return true
+      }
+
+      case "mcp": {
+        const args = cmd.args?.trim()
+        if (!args) {
+          dispatch({
+            type: "system_notice",
+            level: "info",
+            text: [
+              "### MCP Servers in `dsh`",
+              "`dsh --profile sdk` automatically loads MCP servers configured in `~/.dsh` (shared with `dsh --profile web`).",
+              "- `/mcp list` — ask `dsh` to report currently connected MCP servers/tools",
+              "- To add or OAuth-authorize new MCP servers, configure them in `~/.dsh` or via `dsh --profile web` → Plugins.",
+            ].join("\n"),
+          })
+          return true
+        }
+        await sendQueryToRuntime(`Inspect MCP servers: ${args}`, true)
+        return true
+      }
+
+      case "stop":
+        dispatch({
+          type: "system_notice",
+          level: "warn",
+          text: "Note: `dsh-sdk-jsonrpc-server` does not expose a wire-level turn cancel RPC. Press Ctrl+C to stop and exit cleanly.",
+        })
+        return true
+
       case "toggle-thinking":
         dispatch({ type: "toggle_thinking" })
         return true
@@ -135,8 +376,8 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       case "cwd": {
         try {
           const nextCwd = cmd.path
-            ? await options.client.setWorkingDirectory(state.sessionId, cmd.path)
-            : await options.client.getWorkingDirectory(state.sessionId)
+            ? await activeClient.setWorkingDirectory(state.sessionId, cmd.path)
+            : await activeClient.getWorkingDirectory(state.sessionId)
           dispatch({ type: "set_cwd", cwd: nextCwd })
           dispatch({ type: "system_notice", level: "info", text: `Working directory: ${nextCwd}` })
         } catch (error) {
@@ -162,47 +403,21 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       dispatch({ type: "set_draft", value: "" })
       void (async () => {
         if (await handleSlashCommand(value)) return
-        if (state.connection !== "ready") {
-          dispatch({
-            type: "system_notice",
-            level: "warn",
-            text: "Runtime is not ready yet.",
-          })
-          return
-        }
-        dispatch({
-          type: "user_submitted",
-          id: `usr_${randomUUID().slice(0, 8)}`,
-          text: value,
-        })
-        try {
-          const res = await options.client.query(state.sessionId, value)
-          if (res.kind === "command" && res.execution.result.text) {
-            dispatch({
-              type: "system_notice",
-              level: res.execution.result.kind === "error" ? "error" : "info",
-              text: res.execution.result.text,
-            })
-          }
-        } catch (error) {
-          dispatch({
-            type: "system_notice",
-            level: "error",
-            text: `Query failed: ${error instanceof Error ? error.message : String(error)}`,
-          })
-        }
+        await sendQueryToRuntime(value, true)
       })()
     },
     resolveApproval: (id: string, outcome: ApprovalOutcome) => {
       const resolver = approvalResolvers.get(id)
       approvalResolvers.delete(id)
       dispatch({ type: "approval_resolved", id, outcome })
+      osc.emit({ state: "working", msg: lastPromptSummary || "Continuing turn" })
       resolver?.({ outcome })
     },
     resolveQuestion: (requestId: string, result: SdkUserQuestionResult) => {
       const resolver = questionResolvers.get(requestId)
       questionResolvers.delete(requestId)
       dispatch({ type: "question_resolved", requestId, result })
+      osc.emit({ state: "working", msg: lastPromptSummary || "Continuing turn" })
       resolver?.(result)
     },
     selectSession: (sessionId: string) => {
@@ -210,6 +425,23 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
     },
     closeSessionsDialog: () => {
       dispatch({ type: "set_sessions_dialog", open: false })
+    },
+    selectMode: (mode: PermissionMode | "plan") => {
+      void applyModeChange(mode)
+    },
+    cycleMode: () => {
+      const idx = PERMISSION_CYCLE.indexOf(state.permissionMode)
+      const next = PERMISSION_CYCLE[(idx + 1) % PERMISSION_CYCLE.length] ?? "workspace-write"
+      void applyModeChange(next)
+    },
+    closeModeDialog: () => {
+      dispatch({ type: "set_mode_dialog", open: false })
+    },
+    selectModel: (provider: string, model: string) => {
+      void switchModelRoute(provider, model)
+    },
+    closeModelDialog: () => {
+      dispatch({ type: "set_model_dialog", open: false })
     },
     toggleThinking: () => dispatch({ type: "toggle_thinking" }),
     toggleTools: () => dispatch({ type: "toggle_tools" }),
@@ -224,9 +456,12 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
         questionResolvers.delete(id)
         resolver({ cancelled: true })
       }
+      osc.emit({ state: "idle" })
       stopFn()
     },
   }
+
+  osc.emit({ state: "idle" })
 
   const app = runApp({
     fps: 15,
@@ -241,7 +476,7 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
   // Initialize runtime handshake in the background while the TUI is already live.
   void (async () => {
     try {
-      const initResult = await options.client.initialize({
+      const initResult = await activeClient.initialize({
         cwd: options.cwd,
         provider: options.provider,
         model: options.model,
@@ -250,7 +485,7 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       })
       dispatch({ type: "connected", serverInfo: initResult.serverInfo })
       if (options.resume && options.sessionId) {
-        await options.client.resumeSession(options.sessionId)
+        await activeClient.resumeSession(options.sessionId)
         dispatch({
           type: "system_notice",
           level: "info",
@@ -258,10 +493,9 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
         })
       }
     } catch (error) {
-      dispatch({
-        type: "connection_error",
-        message: `Failed to initialize dsh runtime: ${error instanceof Error ? error.message : String(error)}`,
-      })
+      const msg = `Failed to initialize dsh runtime: ${error instanceof Error ? error.message : String(error)}`
+      osc.emit({ state: "error", msg })
+      dispatch({ type: "connection_error", message: msg })
     }
   })()
 
@@ -271,6 +505,7 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
     shuttingDown = true
     unsubNotify()
     unsubExit()
-    await options.client.close()
+    osc.emit({ state: "idle" })
+    await activeClient.close()
   }
 }

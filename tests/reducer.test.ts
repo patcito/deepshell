@@ -209,15 +209,62 @@ describe("state reducer", () => {
     assert.deepEqual(parseLocalSlashCommand("/help"), { kind: "help" })
     assert.deepEqual(parseLocalSlashCommand("/new"), { kind: "new" })
     assert.deepEqual(parseLocalSlashCommand("/sessions"), { kind: "sessions" })
+    assert.deepEqual(parseLocalSlashCommand("/mode"), { kind: "mode" })
+    assert.deepEqual(parseLocalSlashCommand("/mode read-only"), { kind: "mode", target: "read-only" })
+    assert.deepEqual(parseLocalSlashCommand("/model"), { kind: "model" })
+    assert.deepEqual(parseLocalSlashCommand("/model deepseek-account/deepseek-v4-pro"), {
+      kind: "model",
+      target: "deepseek-account/deepseek-v4-pro",
+    })
+    assert.deepEqual(parseLocalSlashCommand("/plugin list"), { kind: "plugin", args: "list" })
+    assert.deepEqual(parseLocalSlashCommand("/mcp list"), { kind: "mcp", args: "list" })
+    assert.deepEqual(parseLocalSlashCommand("/stop"), { kind: "stop" })
     assert.deepEqual(parseLocalSlashCommand("/toggle-thinking"), { kind: "toggle-thinking" })
     assert.deepEqual(parseLocalSlashCommand("/toggle-tools"), { kind: "toggle-tools" })
     assert.deepEqual(parseLocalSlashCommand("/cwd /tmp"), { kind: "cwd", path: "/tmp" })
     assert.deepEqual(parseLocalSlashCommand("/clear"), { kind: "clear" })
     assert.deepEqual(parseLocalSlashCommand("/quit"), { kind: "quit" })
-    // Native dsh commands return null so they go to session/query
+    // Native dsh commands & side questions return null so they go directly to session/query
+    assert.equal(parseLocalSlashCommand("/btw what port is postgres on?"), null)
+    assert.equal(parseLocalSlashCommand("/permission read-only"), null)
     assert.equal(parseLocalSlashCommand("/compact"), null)
     assert.equal(parseLocalSlashCommand("/plan"), null)
+    assert.equal(parseLocalSlashCommand("/goal ship v1"), null)
     assert.equal(parseLocalSlashCommand("hello world"), null)
+  })
+
+  it("tracks plan/mode and permission/preset session events", () => {
+    let state = createInitialState({
+      sessionId: "sess-1",
+      cwd: "/repo",
+      provider: "deepseek-account",
+      model: "deepseek-flash",
+      mock: false,
+    })
+
+    state = reduceState(state, {
+      type: "notification",
+      notification: {
+        method: "session.event",
+        params: {
+          sessionId: "sess-1",
+          event: { type: "plan/mode", seq: 1, time: 1000, data: { active: true } },
+        },
+      },
+    })
+    assert.equal(state.planMode, true)
+
+    state = reduceState(state, {
+      type: "notification",
+      notification: {
+        method: "session.event",
+        params: {
+          sessionId: "sess-1",
+          event: { type: "permission/preset", seq: 2, time: 1001, data: { preset: "read-only" } },
+        },
+      },
+    })
+    assert.equal(state.permissionMode, "read-only")
   })
 
   it("strips <system-reminder> blocks and hides pure reminder or synthetic user/message events", () => {

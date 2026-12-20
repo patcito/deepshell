@@ -79,6 +79,7 @@ export interface TokenTotals {
 }
 
 export type ConnectionState = "connecting" | "ready" | "error" | "closed"
+export type PermissionMode = "workspace-write" | "read-only" | "danger-full-access"
 
 export interface TuiState {
   readonly connection: ConnectionState
@@ -88,6 +89,8 @@ export interface TuiState {
   readonly cwd: string
   readonly mock: boolean
   readonly connectionMode: string
+  readonly permissionMode: PermissionMode
+  readonly planMode: boolean
   readonly sessionId: string
   readonly sessionStatus: "idle" | "running"
   readonly sessions: readonly SessionSummary[]
@@ -98,6 +101,8 @@ export interface TuiState {
   readonly pendingApprovals: readonly PendingApproval[]
   readonly pendingQuestions: readonly SdkUserQuestionRequest[]
   readonly sessionsDialogOpen: boolean
+  readonly modeDialogOpen: boolean
+  readonly modelDialogOpen: boolean
   readonly draft: string
   readonly statusMessage: string | null
   readonly lastError: string | null
@@ -121,6 +126,11 @@ export type TuiAction =
   | { type: "new_session"; sessionId: string; cwd?: string }
   | { type: "switch_session"; sessionId: string }
   | { type: "set_sessions_dialog"; open: boolean }
+  | { type: "set_mode_dialog"; open: boolean }
+  | { type: "set_model_dialog"; open: boolean }
+  | { type: "set_permission_mode"; mode: PermissionMode }
+  | { type: "set_plan_mode"; active: boolean }
+  | { type: "set_model"; provider: string; model: string }
   | { type: "set_cwd"; cwd: string }
   | { type: "system_notice"; level: "info" | "warn" | "error"; text: string; time?: number }
   | { type: "set_status_message"; message: string | null }
@@ -129,6 +139,11 @@ export type LocalSlashCommand =
   | { kind: "help" }
   | { kind: "new" }
   | { kind: "sessions" }
+  | { kind: "mode"; target?: string }
+  | { kind: "model"; target?: string }
+  | { kind: "plugin"; args?: string }
+  | { kind: "mcp"; args?: string }
+  | { kind: "stop" }
   | { kind: "toggle-thinking" }
   | { kind: "toggle-tools" }
   | { kind: "clear" }
