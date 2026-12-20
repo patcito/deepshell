@@ -47,15 +47,23 @@ On startup (unless `--mock` or `--spawn` is passed), `dsh-tui`:
    - If `dsh --profile web` is already running on `127.0.0.1:3080`, `dsh-tui` detects it (`[sdk-stdio · web:127.0.0.1:3080]`) and launches `dsh --profile sdk`, which shares the exact same `~/.dsh` session store and credentials.
 2. **Auto-discovers the `dsh` binary** in order: `--bin`, `DSH_BIN`, `PATH`, `~/.local/share/dsh/node_modules/.bin/dsh`, `~/.local/bin/dsh`, `/usr/local/bin/dsh`, `/opt/homebrew/bin/dsh`.
 
-Resume an existing persisted session:
+List or resume existing persisted sessions from CLI:
 
 ```bash
-node src/index.ts --session <session-id> --resume
+dsh-tui sessions            # or: dsh-tui ls / dsh-tui --list-sessions [--json]
+dsh-tui --continue          # or: dsh-tui -c / dsh-tui --latest / dsh-tui resume
+dsh-tui resume <session-id> # or: dsh-tui --session <session-id> --resume
 ```
 
 ### CLI Options
 
 ```
+sessions | ls          List persisted sessions and exit
+resume [session-id]    Resume latest session (or specific session-id)
+-c, --continue         Resume the most recently updated session
+--latest               Alias for --continue
+--list-sessions        List persisted sessions and exit
+--json                 Output JSON (with sessions / ls / --list-sessions)
 --mock                 Run with built-in mock dsh runtime (no dsh install required)
 --url <url>            Attach to an HTTP JSON-RPC dsh bridge (or set DSH_URL)
 --token <token>        Bearer token for --url authentication (or set DSH_TOKEN)

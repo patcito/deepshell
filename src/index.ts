@@ -9,7 +9,12 @@ import {
   SubprocessHarnessClient,
   type HarnessClientLike,
 } from "./client/index.ts"
-import { resolveWorkspaceTarget } from "./config/index.ts"
+import {
+  formatSessionsTable,
+  listPersistedSessions,
+  pickLatestSession,
+  resolveWorkspaceTarget,
+} from "./config/index.ts"
 import { startTuiApp } from "./ui/index.ts"
 
 export const VERSION = "0.1.0"
@@ -19,6 +24,9 @@ export interface CliOptions {
   version: boolean
   mock: boolean
   spawn: boolean
+  listSessions: boolean
+  json: boolean
+  continueLatest: boolean
   bin: string
   url?: string
   token?: string
@@ -39,8 +47,15 @@ export function formatHelp(): string {
     "",
     "Usage:",
     "  dsh-tui [options]",
+    "  dsh-tui sessions [--json]      List persisted sessions and exit",
+    "  dsh-tui ls [--json]            Alias for 'dsh-tui sessions'",
+    "  dsh-tui resume [session-id]    Resume latest session (or specific session-id)",
     "",
     "Options:",
+    "  -c, --continue         Resume the most recently updated session",
+    "  --latest               Alias for --continue",
+    "  --list-sessions        List persisted sessions and exit",
+    "  --json                 Output JSON (with sessions / ls / --list-sessions)",
     "  --mock                 Run with built-in mock dsh runtime (no dsh install required)",
     "  --url <url>            Attach to an HTTP JSON-RPC dsh bridge (or set DSH_URL)",
     "  --token <token>        Bearer token for --url authentication (or set DSH_TOKEN)",
@@ -52,18 +67,18 @@ export function formatHelp(): string {
     "  --provider <id>        LLM provider route (default: deepseek-account, or deepseek-official if DEEPSEEK_API_KEY is set)",
     "  --model <name>         Model id (default: deepseek-flash)",
     "  --session <id>         Explicit session id to use or resume",
-    "  --resume               Call session/resume for --session before prompting",
+    "  --resume               Resume --session <id> (or latest session when --session is omitted)",
     "  --dsh-home <dir>       Override DSH_HOME for the dsh subprocess",
     "  --patch <file>         Additional Cordis patch file (repeatable)",
     "  -h, --help             Show this help message",
     "  -v, --version          Show version",
     "",
     "Examples:",
-    "  node src/index.ts --mock",
-    "  node src/index.ts",
-    "  node src/index.ts --url http://127.0.0.1:3080/rpc",
-    "  node src/index.ts --bin ~/.local/share/dsh/node_modules/.bin/dsh --profile sdk",
-    "  node src/index.ts --session my-session --resume",
+    "  dsh-tui",
+    "  dsh-tui sessions",
+    "  dsh-tui --continue",
+    "  dsh-tui resume my-session",
+    "  dsh-tui --mock",
   ].join("\n")
 }
 
@@ -78,6 +93,9 @@ export function parseCliArgs(
     version: false,
     mock: false,
     spawn: false,
+    listSessions: false,
+    json: false,
+    continueLatest: false,
     bin: "dsh",
     ...(env.DSH_URL?.trim() ? { url: env.DSH_URL.trim() } : {}),
     ...(env.DSH_TOKEN?.trim() ? { token: env.DSH_TOKEN.trim() } : {}),
@@ -99,6 +117,23 @@ export function parseCliArgs(
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
+    // Positional subcommands: sessions, ls, resume [id]
+    if (i === 0 && (arg === "sessions" || arg === "ls")) {
+      opts.listSessions = true
+      continue
+    }
+    if (i === 0 && arg === "resume") {
+      opts.resume = true
+      const maybeId = argv[i + 1]
+      if (maybeId !== undefined && !maybeId.startsWith("-")) {
+        opts.session = maybeId
+        i += 1
+      } else {
+        opts.continueLatest = true
+      }
+      continue
+    }
+
     switch (arg) {
       case "-h":
       case "--help":
@@ -113,6 +148,18 @@ export function parseCliArgs(
         break
       case "--spawn":
         opts.spawn = true
+        break
+      case "--list-sessions":
+        opts.listSessions = true
+        break
+      case "--json":
+        opts.json = true
+        break
+      case "-c":
+      case "--continue":
+      case "--latest":
+        opts.continueLatest = true
+        opts.resume = true
         break
       case "--resume":
         opts.resume = true
@@ -166,8 +213,9 @@ export function parseCliArgs(
     }
   }
 
+  // `--resume` without `--session` intuitively resumes the latest session
   if (opts.resume && !opts.session) {
-    throw new Error("--resume requires --session <id>")
+    opts.continueLatest = true
   }
 
   return opts
@@ -264,6 +312,32 @@ export async function main(): Promise<void> {
     return
   }
 
+  if (options.listSessions) {
+    const sessions = await listPersistedSessions({ dshHome: options.dshHome })
+    if (options.json) {
+      console.log(JSON.stringify(sessions, null, 2))
+    } else {
+      console.log(formatSessionsTable(sessions))
+    }
+    return
+  }
+
+  let extraNotice: string | undefined
+  if (options.continueLatest && !options.session) {
+    const sessions = await listPersistedSessions({ dshHome: options.dshHome })
+    const latest = pickLatestSession(sessions)
+    if (latest) {
+      options.session = latest.id
+      options.resume = true
+      if (!options.workspace && latest.cwd) {
+        options.cwd = latest.cwd
+      }
+    } else {
+      options.resume = false
+      extraNotice = "No previous sessions found — started a fresh session."
+    }
+  }
+
   if (options.workspace) {
     const resolvedWs = await resolveWorkspaceTarget(options.workspace, {
       dshHome: options.dshHome,
@@ -273,6 +347,7 @@ export async function main(): Promise<void> {
   }
 
   const { client, clientFactory, connectionMode, startupNotice } = await resolveClient(options)
+  const combinedNotice = [startupNotice, extraNotice].filter(Boolean).join(" ") || undefined
 
   await startTuiApp({
     client,
@@ -285,7 +360,7 @@ export async function main(): Promise<void> {
     resume: options.resume,
     mock: options.mock,
     connectionMode,
-    startupNotice,
+    startupNotice: combinedNotice,
   })
 }
 

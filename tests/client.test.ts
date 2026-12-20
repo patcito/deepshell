@@ -121,8 +121,10 @@ describe("parseCliArgs", () => {
     assert.equal(custom.resume, true)
   })
 
-  it("rejects --resume without --session and unknown options", () => {
-    assert.throws(() => parseCliArgs(["--resume"], "/work"), /--resume requires --session/)
-    assert.throws(() => parseCliArgs(["--wat"], "/work"), /Unknown option/)
+  it("treats --resume without --session as resume-latest and rejects unknown options", () => {
+    const resumeLatest = parseCliArgs(["--resume"], "/work", {})
+    assert.equal(resumeLatest.resume, true)
+    assert.equal(resumeLatest.continueLatest, true)
+    assert.throws(() => parseCliArgs(["--wat"], "/work", {}), /Unknown option/)
   })
 })

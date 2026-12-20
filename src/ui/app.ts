@@ -8,8 +8,10 @@ import {
 } from "../auth/index.ts"
 import {
   addWorkspace,
+  formatRelativeTime,
   listConfiguredMcpServers,
   listInstalledPlugins,
+  listPersistedSessions,
   listWorkspaces,
   removeWorkspace,
   resolveWorkspaceTarget,
@@ -226,6 +228,8 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
         id: `usr_${randomUUID().slice(0, 8)}`,
         text: displayText,
       })
+      // Signal working immediately so terminal sidebars update before the first delta arrives
+      osc.emit({ state: "working", msg: displayText || "Running turn" })
     }
     try {
       const payload =
@@ -427,24 +431,38 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       }
 
       case "sessions": {
-        const items: BelowPromptDrawerItem[] = state.sessions.map((s) => ({
-          value: s.id,
-          label: s.title ? `${s.title} (${s.id})` : s.id,
-          detail: `${s.turnCount} turns · ${s.cwd}`,
-          status: s.id === state.sessionId ? "active" : "muted",
-        }))
+        const persisted = await listPersistedSessions({ dshHome: options.dshHome })
+        const merged = new Map<string, BelowPromptDrawerItem>()
+        for (const s of state.sessions) {
+          merged.set(s.id, {
+            value: s.id,
+            label: s.title ? `${s.title} (${s.id})` : s.id,
+            detail: `${s.turnCount} turns · ${s.cwd}`,
+            status: s.id === state.sessionId ? "active" : "enabled",
+          })
+        }
+        for (const p of persisted) {
+          if (merged.has(p.id)) continue
+          merged.set(p.id, {
+            value: p.id,
+            label: p.title ?? p.preview ?? p.id,
+            detail: `${formatRelativeTime(p.updatedAt)} · ${p.id}${p.cwd ? ` · ${p.cwd}` : ""}`,
+            status: p.id === state.sessionId ? "active" : "muted",
+          })
+        }
+        const items = [...merged.values()]
         const activeIdx = Math.max(0, items.findIndex((i) => i.value === state.sessionId))
         dispatch({
           type: "set_drawer",
           drawer: {
             kind: "sessions",
             title: "Sessions",
-            subtitle: `${state.sessions.length}`,
+            subtitle: `${items.length}`,
             items,
             filter: "",
             selectedIndex: activeIdx,
             emptyMessage: "(no sessions yet)",
-            hint: "↑↓ move · enter switch · type to filter · esc close",
+            hint: "↑↓ move · enter switch/resume · type to filter · esc close",
           },
         })
         return true
@@ -996,7 +1014,24 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
 
           case "sessions": {
             dispatch({ type: "set_drawer", drawer: null })
+            const inMemory = state.sessions.some((s) => s.id === item.value)
             dispatch({ type: "switch_session", sessionId: item.value })
+            if (!inMemory && state.connection === "ready") {
+              try {
+                await activeClient.resumeSession(item.value)
+                dispatch({
+                  type: "system_notice",
+                  level: "info",
+                  text: `Resumed session ${item.value}`,
+                })
+              } catch (error) {
+                dispatch({
+                  type: "system_notice",
+                  level: "warn",
+                  text: `Could not resume ${item.value}: ${error instanceof Error ? error.message : String(error)}`,
+                })
+              }
+            }
             return
           }
 
@@ -1087,7 +1122,7 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
         questionResolvers.delete(id)
         resolver({ cancelled: true })
       }
-      osc.emit({ state: "idle" })
+      osc.clear()
       stopFn()
     },
   }
@@ -1136,7 +1171,7 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
     shuttingDown = true
     unsubNotify()
     unsubExit()
-    osc.emit({ state: "idle" })
+    osc.clear()
     await activeClient.close()
   }
 }
