@@ -111,6 +111,9 @@ function setupUiTest() {
     closeLoginDialog: () => {
       state = reduceState(state, { type: "set_login_dialog", dialog: { open: false } })
     },
+    closeDrawer: () => {
+      state = reduceState(state, { type: "set_drawer", drawer: null })
+    },
     toggleThinking: () => {
       state = reduceState(state, { type: "toggle_thinking" })
     },
@@ -319,5 +322,92 @@ describe("vercel-labs/tui view & interactions", () => {
     ctx.app.press("enter")
     assert.deepEqual(ctx.submittedApiKeys, ["sk-secret-42"])
     assert.equal(ctx.getState().loginDialog.open, false)
+  })
+
+  it("shows slash-command autocomplete popup on '/', filters, completes on Tab, submits/fills on Enter, and dismisses on Esc", () => {
+    const ctx = setupUiTest()
+
+    // Typing '/' opens autocomplete popup with commands
+    ctx.app.type("/")
+    const allPopup = ctx.app.screen().join("\n")
+    assert.match(allPopup, /Commands \(1\//)
+    assert.match(allPopup, /\/login/)
+    assert.match(allPopup, /\/mode/)
+
+    // Typing 'mo' narrows to /mode and /model
+    ctx.app.type("mo")
+    const filteredPopup = ctx.app.screen().join("\n")
+    assert.match(filteredPopup, /Commands \(2\)/)
+    assert.match(filteredPopup, /\/mode/)
+    assert.match(filteredPopup, /\/model/)
+
+    // ArrowDown highlights /model, Tab fills '/model' into the input
+    ctx.app.press("down")
+    ctx.app.press("tab")
+    assert.equal(ctx.getState().draft, "/model")
+    assert.doesNotMatch(ctx.app.screen().join("\n"), /Commands \(/)
+
+    // Clear draft, type '/he', press Enter -> submits '/help' immediately
+    ctx.setState(reduceState(ctx.getState(), { type: "set_draft", value: "" }))
+    ctx.app.type("/he")
+    ctx.app.press("enter")
+    assert.equal(ctx.submitted.at(-1), "/help")
+
+    // Type '/btw', press Enter -> fills '/btw ' (requires args) instead of submitting bare '/btw'
+    const countBeforeBtw = ctx.submitted.length
+    ctx.app.type("/btw")
+    ctx.app.press("enter")
+    assert.equal(ctx.submitted.length, countBeforeBtw)
+    assert.equal(ctx.getState().draft, "/btw ")
+
+    // Clear draft, type '/', press Escape -> dismisses popup for current draft
+    ctx.setState(reduceState(ctx.getState(), { type: "set_draft", value: "" }))
+    ctx.app.type("/")
+    assert.match(ctx.app.screen().join("\n"), /Commands \(/)
+    ctx.app.press("escape")
+    assert.doesNotMatch(ctx.app.screen().join("\n"), /Commands \(/)
+  })
+
+  it("renders below-prompt drawer for list commands and dismisses on Esc", () => {
+    const ctx = setupUiTest()
+    ctx.setState(
+      reduceState(ctx.getState(), {
+        type: "set_drawer",
+        drawer: {
+          title: "MCP Servers",
+          subtitle: "~/.dsh",
+          items: [
+            { label: "github", detail: "stdio · npx server-github", status: "enabled" },
+          ],
+          hint: "esc closes",
+        },
+      }),
+    )
+    const screen = ctx.app.screen().join("\n")
+    assert.match(screen, /MCP Servers/)
+    assert.match(screen, /github/)
+
+    ctx.app.press("escape")
+    assert.equal(ctx.getState().drawer, null)
+    assert.doesNotMatch(ctx.app.screen().join("\n"), /MCP Servers/)
+  })
+
+  it("navigates prompt history with ArrowUp and ArrowDown and restores unsent draft", () => {
+    const ctx = setupUiTest()
+    ctx.app.type("first prompt")
+    ctx.app.press("enter")
+    ctx.app.type("second prompt")
+    ctx.app.press("enter")
+
+    // Type partial unsent draft, then walk up/down history
+    ctx.app.type("wip")
+    ctx.app.press("up")
+    assert.equal(ctx.getState().draft, "second prompt")
+    ctx.app.press("up")
+    assert.equal(ctx.getState().draft, "first prompt")
+    ctx.app.press("down")
+    assert.equal(ctx.getState().draft, "second prompt")
+    ctx.app.press("down")
+    assert.equal(ctx.getState().draft, "wip")
   })
 })

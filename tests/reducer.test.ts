@@ -212,6 +212,7 @@ describe("state reducer", () => {
     assert.deepEqual(parseLocalSlashCommand("/login api-key"), { kind: "login", target: "api-key" })
     assert.deepEqual(parseLocalSlashCommand("/new"), { kind: "new" })
     assert.deepEqual(parseLocalSlashCommand("/sessions"), { kind: "sessions" })
+    assert.deepEqual(parseLocalSlashCommand("/sessions list"), { kind: "sessions", listOnly: true })
     assert.deepEqual(parseLocalSlashCommand("/mode"), { kind: "mode" })
     assert.deepEqual(parseLocalSlashCommand("/mode read-only"), { kind: "mode", target: "read-only" })
     assert.deepEqual(parseLocalSlashCommand("/model"), { kind: "model" })

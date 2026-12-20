@@ -77,13 +77,16 @@ node src/index.ts --session <session-id> --resume
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Send prompt or slash command |
+| `Enter` | Send prompt or execute highlighted `/` autocomplete command |
 | `Shift+Enter` | Insert newline in prompt input |
+| `/` + `↑`/`↓`/`Tab`/`Enter` | Live slash-command autocomplete popup above the prompt |
+| `↑` / `↓` | Walk backward/forward through prompt & command history (restores unsent draft) |
 | `Alt+M` | Cycle permission mode (`workspace-write` → `read-only` → `danger-full-access`) |
 | `Ctrl+T` | Toggle reasoning/thinking blocks |
 | `Ctrl+O` | Toggle tool-call cards |
 | `y` / `n` / `c` / `Esc` | Allow once / Reject / Cancel in approval modal (or `↑`/`↓` + `Enter`) |
-| `Tab` | Move focus between input and transcript scroll area |
+| `Esc` | Dismiss active modal, autocomplete popup, or below-prompt list drawer |
+| `Tab` | Move focus between input and transcript scroll area (or complete `/` command) |
 | `Ctrl+C` | Gracefully shut down `dsh` and quit |
 
 ## Slash Commands

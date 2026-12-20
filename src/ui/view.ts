@@ -1,13 +1,18 @@
 import {
   center,
   createMarkdown,
+  definePrimitive,
   Dialog,
+  drawBox,
   drawLines,
   type Frame,
   type Key,
   type Line,
   Listbox,
   matchesShortcut,
+  paint,
+  type PrimitiveContext,
+  type RootProps,
   ScrollArea,
   split,
   Textarea,
@@ -17,8 +22,44 @@ import {
 } from "tui"
 import { maskSecret } from "../auth/index.ts"
 import type { ApprovalOutcome, SdkUserQuestionResult } from "../protocol/index.ts"
-import type { PermissionMode, TuiState } from "../state/index.ts"
+import {
+  filterSlashCommands,
+  type PermissionMode,
+  type TuiState,
+} from "../state/index.ts"
 import { COLORS } from "./theme.ts"
+
+const MAX_AUTOCOMPLETE_ROWS = 8
+
+interface AutocompleteProps extends RootProps {
+  open: boolean
+  title: string
+  onKey: (key: Key) => boolean
+}
+
+const AutocompletePopup = definePrimitive({
+  name: "command-autocomplete",
+  raised: true,
+  state: (_ctx: PrimitiveContext<AutocompleteProps>) => ({}),
+  api: () => ({}),
+  slots: (slot, Root) => {
+    const Content = slot("content", {
+      trap: { modal: false },
+      present: (part) => part.props.open,
+      keysFirst: (key, part) => part.props.onKey(key),
+      decorate: (part) => {
+        paint(part.frame, part.rect, part.style)
+        return drawBox(part.frame.cells, part.rect, {
+          title: part.props.title,
+          border: part.glyphs.border === "none" ? "single" : part.glyphs.border,
+          style: part.frame.styles.style(part.theme.border),
+          titleStyle: part.frame.styles.style(part.theme.primary),
+        })
+      },
+    })
+    return { Root, Content }
+  },
+})
 
 const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
@@ -74,6 +115,7 @@ export interface TuiController {
   useLoginProvider(provider: "deepseek-account" | "deepseek-official"): void
   signOutAccount(): void
   closeLoginDialog(): void
+  closeDrawer(): void
   toggleThinking(): void
   toggleTools(): void
   quit(): void
@@ -167,6 +209,11 @@ export function createKeyHandler(controller: TuiController): (key: Key, frame: F
       return false
     }
 
+    if (state.drawer !== null && matchesShortcut(key, "escape")) {
+      controller.closeDrawer()
+      return true
+    }
+
     if (matchesShortcut(key, "alt+m") || matchesShortcut(key, "shift+tab")) {
       controller.cycleMode()
       return true
@@ -195,6 +242,13 @@ export function createView(controller: TuiController): (frame: Frame) => void {
   let highlightedModel = ""
   let highlightedLoginOption = "oauth"
   let apiKeyBuffer = ""
+  let autocompleteIndex = 0
+  let autocompleteLastQuery = ""
+  let autocompleteDismissedDraft: string | null = null
+  // Prompt history browsing state (-1 = not browsing history)
+  let historyCursor = -1
+  let historySavedDraft = ""
+  let textareaApi: { setValue: (v: string) => void } | null = null
 
   return (frame: Frame) => {
     markdown ??= createMarkdown(frame.styles, frame.theme)
@@ -205,6 +259,7 @@ export function createView(controller: TuiController): (frame: Frame) => void {
     const muted = frame.styles.style({ fg: COLORS.muted })
     const accent = frame.styles.style({ fg: COLORS.accent, bold: true })
     const accentSoft = frame.styles.style({ fg: COLORS.accentSoft })
+    const highlightStyle = frame.styles.style(frame.theme.highlight)
     const good = frame.styles.style({ fg: COLORS.green })
     const warn = frame.styles.style({ fg: COLORS.amber })
     const danger = frame.styles.style({ fg: COLORS.red, bold: true })
@@ -236,26 +291,89 @@ export function createView(controller: TuiController): (frame: Frame) => void {
         placeholder: hasModal
           ? "Respond to the active dialog..."
           : "Ask DeepSeek Harness anything · /help for commands",
-        onValueChange: (value) => {
+        onValueChange: (value, details) => {
+          if (details.reason !== "imperative") {
+            historyCursor = -1
+          }
           controller.setDraft(value)
+        },
+        onKey: (key) => {
+          if (hasModal) return false
+          const plain = !key.ctrl && !key.alt && !key.shift
+          if (!plain) return false
+          const history = state.inputHistory
+          if (history.length === 0) return false
+
+          if (key.name === "up") {
+            if (historyCursor === -1) {
+              historySavedDraft = state.draft
+              historyCursor = history.length - 1
+            } else if (historyCursor > 0) {
+              historyCursor -= 1
+            }
+            const entry = history[historyCursor]
+            if (entry !== undefined) {
+              autocompleteDismissedDraft = entry
+              textareaApi?.setValue(entry)
+              controller.setDraft(entry)
+            }
+            return true
+          }
+
+          if (key.name === "down" && historyCursor !== -1) {
+            if (historyCursor < history.length - 1) {
+              historyCursor += 1
+              const entry = history[historyCursor]
+              if (entry !== undefined) {
+                autocompleteDismissedDraft = entry
+                textareaApi?.setValue(entry)
+                controller.setDraft(entry)
+              }
+            } else {
+              historyCursor = -1
+              const restored = historySavedDraft
+              historySavedDraft = ""
+              autocompleteDismissedDraft = restored.startsWith("/") ? restored : null
+              textareaApi?.setValue(restored)
+              controller.setDraft(restored)
+            }
+            return true
+          }
+
+          return false
         },
         onSubmit: (value) => {
           if (hasModal) return
           const trimmed = value.trim()
           if (!trimmed) return
+          historyCursor = -1
+          historySavedDraft = ""
           controller.submitInput(trimmed)
         },
       },
       (root) => {
+        textareaApi = root.api
         const inputRows = Math.min(5, Math.max(1, root.api.rows(Math.max(10, contentCols - 2))))
-        const [header, transcript, rule, inputArea, footer] = split(frame.rect, "rows", [
+        const maxDrawerItems = 7
+        const drawerVisibleItems = state.drawer
+          ? Math.max(1, Math.min(maxDrawerItems, state.drawer.items.length))
+          : 0
+        // 1 header + visible items + optional 1 hint row
+        const drawerRows = state.drawer
+          ? Math.min(
+              Math.max(0, frame.rect.rows - inputRows - 6),
+              1 + drawerVisibleItems + (state.drawer.hint ? 1 : 0),
+            )
+          : 0
+        const [header, transcript, rule, inputArea, drawerArea, footer] = split(frame.rect, "rows", [
           2,
           -1,
           1,
           inputRows,
+          drawerRows,
           1,
         ])
-        if (!header || !transcript || !rule || !inputArea || !footer) return
+        if (!header || !transcript || !rule || !inputArea || !drawerArea || !footer) return
 
         // ── Header Bar ──────────────────────────────────────────────────────
         let hx = text(frame, 2, header.y, "◆ dsh-tui", accent)
@@ -308,6 +426,122 @@ export function createView(controller: TuiController): (frame: Frame) => void {
           columns: Math.max(10, contentCols - 2),
           rows: inputRows,
         })
+
+        // ── Slash-Command Autocomplete Popup (above input box) ──────────────
+        if (state.draft !== autocompleteDismissedDraft && autocompleteDismissedDraft !== null) {
+          autocompleteDismissedDraft = null
+        }
+        const acMatches =
+          !hasModal && state.draft !== autocompleteDismissedDraft
+            ? filterSlashCommands(state.draft)
+            : []
+        if (state.draft !== autocompleteLastQuery) {
+          autocompleteLastQuery = state.draft
+          autocompleteIndex = 0
+        }
+        if (acMatches.length > 0 && autocompleteIndex >= acMatches.length) {
+          autocompleteIndex = 0
+        }
+        const showAutocomplete = acMatches.length > 0 && rule.y >= 5
+        const visibleCount = Math.min(MAX_AUTOCOMPLETE_ROWS, acMatches.length, Math.max(1, rule.y - 4))
+        const popupRows = visibleCount + 2 // top + bottom border
+        const popupWidth = Math.min(72, totalCols - 4)
+        const popupRect = {
+          x: 2,
+          y: Math.max(2, rule.y - popupRows),
+          columns: popupWidth,
+          rows: popupRows,
+        }
+        const moreLabel =
+          acMatches.length > visibleCount
+            ? ` Commands (${autocompleteIndex + 1}/${acMatches.length}) `
+            : ` Commands (${acMatches.length}) `
+
+        AutocompletePopup.Root(
+          frame,
+          {
+            id: "slash-autocomplete",
+            open: showAutocomplete,
+            title: moreLabel,
+            onKey: (key) => {
+              if (!showAutocomplete || acMatches.length === 0) return false
+              const plain = !key.ctrl && !key.alt && !key.shift
+              if (key.name === "up" && plain) {
+                autocompleteIndex = (autocompleteIndex - 1 + acMatches.length) % acMatches.length
+                return true
+              }
+              if (key.name === "down" && plain) {
+                autocompleteIndex = (autocompleteIndex + 1) % acMatches.length
+                return true
+              }
+              if (key.name === "escape" && plain) {
+                autocompleteDismissedDraft = state.draft
+                return true
+              }
+              const selected = acMatches[autocompleteIndex]
+              if (!selected) return false
+              if (key.name === "tab" && plain) {
+                const filled = selected.expectsArgs ? `${selected.name} ` : selected.name
+                autocompleteDismissedDraft = filled
+                root.api.setValue(filled)
+                controller.setDraft(filled)
+                return true
+              }
+              if (key.name === "enter" && plain) {
+                if (selected.requiresArgs) {
+                  const filled = `${selected.name} `
+                  autocompleteDismissedDraft = filled
+                  root.api.setValue(filled)
+                  controller.setDraft(filled)
+                } else {
+                  root.api.setValue("")
+                  controller.submitInput(selected.name)
+                }
+                return true
+              }
+              return false
+            },
+          },
+          (acRoot) =>
+            AutocompletePopup.Content(acRoot, popupRect, (content) => {
+              if (!showAutocomplete) return
+              const innerWidth = Math.max(12, content.rect.columns - 2)
+              let start = 0
+              if (autocompleteIndex >= visibleCount) {
+                start = Math.min(
+                  acMatches.length - visibleCount,
+                  autocompleteIndex - visibleCount + 1,
+                )
+              }
+              const cmdColWidth = 18
+              for (let row = 0; row < visibleCount; row += 1) {
+                const idx = start + row
+                const cmd = acMatches[idx]
+                if (!cmd) continue
+                const isSelected = idx === autocompleteIndex
+                const y = content.rect.y + row
+                if (isSelected) {
+                  paint(
+                    frame,
+                    { x: content.rect.x, y, columns: content.rect.columns, rows: 1 },
+                    highlightStyle,
+                  )
+                }
+                const nameCol = cmd.name.padEnd(cmdColWidth)
+                const descMax = Math.max(8, innerWidth - cmdColWidth - 2)
+                const desc = truncate(cmd.description, descMax)
+                const prefix = isSelected ? "▸ " : "  "
+                let cx = text(
+                  frame,
+                  content.rect.x + 1,
+                  y,
+                  prefix + nameCol,
+                  isSelected ? highlightStyle : accent,
+                )
+                text(frame, cx, y, desc, isSelected ? highlightStyle : muted)
+              }
+            }),
+        )
 
         // ── Transcript Lines ────────────────────────────────────────────────
         const lines: Line[] = []
@@ -484,6 +718,65 @@ export function createView(controller: TuiController): (frame: Frame) => void {
               drawLines(frame, viewport.rect, lines, viewport.api.offset()),
             ),
         )
+
+        // ── Below-Prompt Inline Drawer (/plugin list, /mcp list, /model list, /mode list, /sessions list, /help) ──
+        if (state.drawer && drawerArea.rows >= 2) {
+          const d = state.drawer
+          let dy = drawerArea.y
+          let dx = text(frame, 2, dy, `↳ ${d.title}`, accent)
+          if (d.subtitle) {
+            dx = text(frame, dx + 1, dy, `(${d.subtitle})`, muted)
+          }
+          if (d.items.length > maxDrawerItems) {
+            text(
+              frame,
+              dx + 2,
+              dy,
+              `showing ${Math.min(maxDrawerItems, Math.max(0, drawerArea.rows - (d.hint ? 2 : 1)))} of ${d.items.length}`,
+              muted,
+            )
+          }
+          dy += 1
+
+          const itemBudget = Math.max(0, drawerArea.rows - 1 - (d.hint ? 1 : 0))
+          if (d.items.length === 0) {
+            if (itemBudget > 0) {
+              text(
+                frame,
+                4,
+                dy,
+                truncate(d.emptyMessage ?? "(none)", Math.max(10, contentCols - 2)),
+                muted,
+              )
+              dy += 1
+            }
+          } else {
+            const shown = d.items.slice(0, itemBudget)
+            for (const item of shown) {
+              const icon =
+                item.status === "active"
+                  ? { text: "● ", style: accent }
+                  : item.status === "enabled"
+                    ? { text: "● ", style: good }
+                    : item.status === "disabled"
+                      ? { text: "○ ", style: muted }
+                      : { text: "· ", style: muted }
+              let ix = text(frame, 4, dy, icon.text, icon.style)
+              ix = text(frame, ix, dy, item.label, item.status === "active" ? bold : item.status === "disabled" ? muted : bold)
+              if (item.detail) {
+                const avail = Math.max(0, totalCols - ix - 4)
+                if (avail > 4) {
+                  text(frame, ix + 2, dy, truncate(item.detail, avail), muted)
+                }
+              }
+              dy += 1
+            }
+          }
+
+          if (d.hint && dy < drawerArea.y + drawerArea.rows) {
+            text(frame, 4, dy, truncate(d.hint, Math.max(10, contentCols - 2)), muted)
+          }
+        }
 
         // ── Footer Status / Hints ───────────────────────────────────────────
         if (state.sessionStatus === "running") {

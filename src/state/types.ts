@@ -93,6 +93,20 @@ export type LoginDialogState =
       readonly error?: string
     }
 
+export interface BelowPromptDrawerItem {
+  readonly label: string
+  readonly detail?: string
+  readonly status?: "active" | "enabled" | "disabled" | "muted"
+}
+
+export interface BelowPromptDrawer {
+  readonly title: string
+  readonly subtitle?: string
+  readonly items: readonly BelowPromptDrawerItem[]
+  readonly emptyMessage?: string
+  readonly hint?: string
+}
+
 export interface TuiState {
   readonly connection: ConnectionState
   readonly serverInfo: InitializeResult["serverInfo"] | null
@@ -116,6 +130,8 @@ export interface TuiState {
   readonly modeDialogOpen: boolean
   readonly modelDialogOpen: boolean
   readonly loginDialog: LoginDialogState
+  readonly drawer: BelowPromptDrawer | null
+  readonly inputHistory: readonly string[]
   readonly draft: string
   readonly statusMessage: string | null
   readonly lastError: string | null
@@ -126,6 +142,7 @@ export type TuiAction =
   | { type: "connection_error"; message: string }
   | { type: "runtime_exited"; message: string }
   | { type: "set_draft"; value: string }
+  | { type: "record_history"; value: string }
   | { type: "user_submitted"; id: string; text: string; time?: number }
   | { type: "notification"; notification: HarnessNotification }
   | { type: "approval_requested"; approval: PendingApproval }
@@ -142,6 +159,7 @@ export type TuiAction =
   | { type: "set_mode_dialog"; open: boolean }
   | { type: "set_model_dialog"; open: boolean }
   | { type: "set_login_dialog"; dialog: LoginDialogState }
+  | { type: "set_drawer"; drawer: BelowPromptDrawer | null }
   | { type: "set_permission_mode"; mode: PermissionMode }
   | { type: "set_plan_mode"; active: boolean }
   | { type: "set_model"; provider: string; model: string }
@@ -153,7 +171,7 @@ export type LocalSlashCommand =
   | { kind: "help" }
   | { kind: "login"; target?: "account" | "api-key" }
   | { kind: "new" }
-  | { kind: "sessions" }
+  | { kind: "sessions"; listOnly?: boolean }
   | { kind: "mode"; target?: string }
   | { kind: "model"; target?: string }
   | { kind: "plugin"; args?: string }

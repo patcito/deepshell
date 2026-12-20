@@ -6,6 +6,10 @@ import {
   runDeepSeekAccountLogin,
   saveApiKey,
 } from "../auth/index.ts"
+import {
+  listConfiguredMcpServers,
+  listInstalledPlugins,
+} from "../config/index.ts"
 import type { HarnessClientLike } from "../client/index.ts"
 import type {
   ApprovalOutcome,
@@ -14,16 +18,16 @@ import type {
 } from "../protocol/index.ts"
 import {
   createInitialState,
-  HELP_TEXT,
   parseLocalSlashCommand,
   reduceState,
+  SLASH_COMMANDS,
   type PermissionMode,
   type TuiAction,
   type TuiState,
 } from "../state/index.ts"
 import { createOscStatusEmitter, type OscStatusEmitter } from "./osc7501.ts"
 import { dshTheme } from "./theme.ts"
-import { createKeyHandler, createView, type TuiController } from "./view.ts"
+import { createKeyHandler, createView, MODEL_PRESETS, type TuiController } from "./view.ts"
 
 const PERMISSION_CYCLE: readonly PermissionMode[] = [
   "workspace-write",
@@ -279,7 +283,19 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
 
     switch (cmd.kind) {
       case "help":
-        dispatch({ type: "system_notice", level: "info", text: HELP_TEXT })
+        dispatch({
+          type: "set_drawer",
+          drawer: {
+            title: "Commands",
+            subtitle: `${SLASH_COMMANDS.length} available`,
+            items: SLASH_COMMANDS.map((c) => ({
+              label: c.usage ? `${c.name} ${c.usage}` : c.name,
+              detail: c.description,
+              status: c.category === "dsh" ? "active" : "muted",
+            })),
+            hint: "type / to autocomplete · alt+m cycle mode · ctrl+t thinking · ctrl+o tools · esc closes",
+          },
+        })
         return true
 
       case "login": {
@@ -331,6 +347,23 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       }
 
       case "sessions":
+        if (cmd.listOnly) {
+          dispatch({
+            type: "set_drawer",
+            drawer: {
+              title: "Sessions",
+              subtitle: `${state.sessions.length}`,
+              items: state.sessions.map((s) => ({
+                label: s.title ? `${s.title} (${s.id})` : s.id,
+                detail: `${s.turnCount} turns · ${s.cwd}`,
+                status: s.id === state.sessionId ? "active" : "muted",
+              })),
+              emptyMessage: "(no sessions yet)",
+              hint: "/sessions to switch · /new to start fresh · esc closes",
+            },
+          })
+          return true
+        }
         dispatch({ type: "set_sessions_dialog", open: true })
         return true
 
@@ -339,12 +372,45 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
           dispatch({ type: "set_mode_dialog", open: true })
           return true
         }
+        if (cmd.target.trim().toLowerCase() === "list") {
+          dispatch({
+            type: "set_drawer",
+            drawer: {
+              title: "Modes",
+              subtitle: state.planMode ? "plan" : state.permissionMode,
+              items: [
+                {
+                  label: "workspace-write",
+                  detail: "edit workspace, ask approvals",
+                  status: !state.planMode && state.permissionMode === "workspace-write" ? "active" : "muted",
+                },
+                {
+                  label: "read-only",
+                  detail: "inspect only, ask approvals",
+                  status: !state.planMode && state.permissionMode === "read-only" ? "active" : "muted",
+                },
+                {
+                  label: "danger-full-access",
+                  detail: "full access, auto-approve",
+                  status: !state.planMode && state.permissionMode === "danger-full-access" ? "active" : "muted",
+                },
+                {
+                  label: "plan",
+                  detail: "plan-only mode (/plan)",
+                  status: state.planMode ? "active" : "muted",
+                },
+              ],
+              hint: "/mode <preset> or alt+m to switch · esc closes",
+            },
+          })
+          return true
+        }
         const parsed = parseModeTarget(cmd.target)
         if (!parsed) {
           dispatch({
             type: "system_notice",
             level: "warn",
-            text: `Unknown mode "${cmd.target}". Use: workspace-write, read-only, danger-full-access, or plan.`,
+            text: `Unknown mode "${cmd.target}". Use: workspace-write, read-only, danger-full-access, plan, or list.`,
           })
           return true
         }
@@ -357,6 +423,23 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
           dispatch({ type: "set_model_dialog", open: true })
           return true
         }
+        if (cmd.target.trim().toLowerCase() === "list") {
+          const currentKey = `${state.provider}/${state.model}`
+          dispatch({
+            type: "set_drawer",
+            drawer: {
+              title: "Models",
+              subtitle: currentKey,
+              items: MODEL_PRESETS.map((p) => ({
+                label: p.value,
+                detail: p.label,
+                status: p.value === currentKey ? "active" : "muted",
+              })),
+              hint: "/model <provider/model> or /model to pick · esc closes",
+            },
+          })
+          return true
+        }
         const slashIdx = cmd.target.indexOf("/")
         const provider = slashIdx > 0 ? cmd.target.slice(0, slashIdx) : state.provider
         const model = slashIdx > 0 ? cmd.target.slice(slashIdx + 1) : cmd.target
@@ -365,18 +448,22 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       }
 
       case "plugin": {
-        const args = cmd.args?.trim()
-        if (!args) {
+        const args = cmd.args?.trim() ?? ""
+        if (!args || args.toLowerCase() === "list") {
+          const plugins = await listInstalledPlugins({ dshHome: options.dshHome })
           dispatch({
-            type: "system_notice",
-            level: "info",
-            text: [
-              "### Plugins in `dsh`",
-              "`dsh --profile sdk` exposes plugin management via the `plugin_manager` agent tool (requires approval).",
-              "- `/plugin list` — ask `dsh` to list installed plugins",
-              "- `/plugin install <package>` — ask `dsh` to install a plugin",
-              "- `/plugin remove <package>` — ask `dsh` to remove a plugin",
-            ].join("\n"),
+            type: "set_drawer",
+            drawer: {
+              title: "Installed Plugins",
+              subtitle: "~/.dsh",
+              items: plugins.map((p) => ({
+                label: p.version ? `${p.name}@${p.version}` : p.name,
+                detail: `${p.enabled ? "enabled" : "disabled"} · ${p.source}`,
+                status: p.enabled ? "enabled" : "disabled",
+              })),
+              emptyMessage: "(none installed in ~/.dsh)",
+              hint: "/plugin install <pkg> · /plugin remove <pkg> · esc closes",
+            },
           })
           return true
         }
@@ -385,17 +472,22 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       }
 
       case "mcp": {
-        const args = cmd.args?.trim()
-        if (!args) {
+        const args = cmd.args?.trim() ?? ""
+        if (!args || args.toLowerCase() === "list") {
+          const servers = await listConfiguredMcpServers({ dshHome: options.dshHome })
           dispatch({
-            type: "system_notice",
-            level: "info",
-            text: [
-              "### MCP Servers in `dsh`",
-              "`dsh --profile sdk` automatically loads MCP servers configured in `~/.dsh` (shared with `dsh --profile web`).",
-              "- `/mcp list` — ask `dsh` to report currently connected MCP servers/tools",
-              "- To add or OAuth-authorize new MCP servers, configure them in `~/.dsh` or via `dsh --profile web` → Plugins.",
-            ].join("\n"),
+            type: "set_drawer",
+            drawer: {
+              title: "MCP Servers",
+              subtitle: "~/.dsh",
+              items: servers.map((s) => ({
+                label: s.name,
+                detail: `${s.transport} · ${s.target} (${s.source})`,
+                status: s.enabled ? "enabled" : "disabled",
+              })),
+              emptyMessage: "(none configured in ~/.dsh)",
+              hint: "configure in ~/.dsh/profiles/*/cordis.patch.yml or dsh web · esc closes",
+            },
           })
           return true
         }
@@ -450,6 +542,7 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
     getState: () => state,
     setDraft: (value) => dispatch({ type: "set_draft", value }),
     submitInput: (value) => {
+      dispatch({ type: "record_history", value })
       dispatch({ type: "set_draft", value: "" })
       void (async () => {
         if (await handleSlashCommand(value)) return
@@ -614,6 +707,9 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       oauthAbort?.abort(new Error("Sign-in cancelled"))
       oauthAbort = undefined
       dispatch({ type: "set_login_dialog", dialog: { open: false } })
+    },
+    closeDrawer: () => {
+      dispatch({ type: "set_drawer", drawer: null })
     },
     toggleThinking: () => dispatch({ type: "toggle_thinking" }),
     toggleTools: () => dispatch({ type: "toggle_tools" }),

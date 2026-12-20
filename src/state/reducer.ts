@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import type { ContentBlock, SessionEvent, TokenUsage } from "../protocol/index.ts"
+import { formatHelpMarkdown } from "./commands.ts"
 import type {
   LocalSlashCommand,
   PermissionMode,
@@ -51,35 +52,15 @@ export function createInitialState(options: InitialStateOptions): TuiState {
     modeDialogOpen: false,
     modelDialogOpen: false,
     loginDialog: { open: false },
+    drawer: null,
+    inputHistory: [],
     draft: "",
     statusMessage: null,
     lastError: null,
   }
 }
 
-export const HELP_TEXT = [
-  "### TUI Commands",
-  "- `/help` — Show this help",
-  "- `/login [account|api-key]` — Sign in with DeepSeek Account (Google/OAuth) or set a DeepSeek API key",
-  "- `/mode [preset]` (`Alt+M`) — Switch permission/plan mode (`workspace-write`, `read-only`, `danger-full-access`, `plan`)",
-  "- `/model [provider/model]` — Switch active model/provider",
-  "- `/plugin [list|install <pkg>]` — Manage plugins via `dsh`'s `plugin_manager` tool",
-  "- `/mcp [list]` — Inspect MCP servers loaded from `~/.dsh`",
-  "- `/new` — Start a fresh session",
-  "- `/sessions` — Open the session switcher",
-  "- `/toggle-thinking` (`Ctrl+T`) — Show/hide reasoning blocks",
-  "- `/toggle-tools` (`Ctrl+O`) — Show/hide tool call cards",
-  "- `/cwd [path]` — Show or change the session working directory",
-  "- `/clear` — Clear the local transcript viewport",
-  "- `/quit` (`/exit`) — Shut down `dsh` and exit",
-  "",
-  "### Native `dsh` Protocol Commands (forwarded via `session/query`)",
-  "- `/permission <read-only|workspace-write|danger-full-access>` — Change sandbox & approval preset",
-  "- `/plan [task]` — Enter or run in plan mode",
-  "- `/compact` — Compact conversation history",
-  "- `/goal [objective]` — Start or manage an autonomous goal loop",
-  "- `/btw <question>` — Ask a quick side question (passed directly to `dsh`)",
-].join("\n")
+export const HELP_TEXT = formatHelpMarkdown()
 
 /**
  * Parse TUI-local slash commands. Returns `null` if the input should be sent
@@ -107,7 +88,10 @@ export function parseLocalSlashCommand(raw: string): LocalSlashCommand | null {
     case "/new":
       return { kind: "new" }
     case "/sessions":
-      return { kind: "sessions" }
+    case "/session":
+      return arg.toLowerCase() === "list"
+        ? { kind: "sessions", listOnly: true }
+        : { kind: "sessions" }
     case "/mode":
       return { kind: "mode", ...(arg ? { target: arg } : {}) }
     case "/model":
@@ -463,10 +447,28 @@ export function reduceState(state: TuiState, action: TuiAction): TuiState {
     case "set_draft":
       return { ...state, draft: action.value }
 
-    case "user_submitted":
+    case "record_history": {
+      const val = action.value.trim()
+      if (!val) return state
+      if (state.inputHistory[state.inputHistory.length - 1] === val) return state
+      const next = [...state.inputHistory, val]
+      return {
+        ...state,
+        inputHistory: next.length > 200 ? next.slice(next.length - 200) : next,
+      }
+    }
+
+    case "user_submitted": {
+      const val = action.text.trim()
+      const nextHistory =
+        val && state.inputHistory[state.inputHistory.length - 1] !== val
+          ? [...state.inputHistory, val].slice(-200)
+          : state.inputHistory
       return {
         ...state,
         draft: "",
+        drawer: null,
+        inputHistory: nextHistory,
         entries: [
           ...state.entries,
           {
@@ -477,6 +479,7 @@ export function reduceState(state: TuiState, action: TuiAction): TuiState {
           },
         ],
       }
+    }
 
     case "notification": {
       const { notification } = action
@@ -667,6 +670,9 @@ export function reduceState(state: TuiState, action: TuiAction): TuiState {
 
     case "set_login_dialog":
       return { ...state, loginDialog: action.dialog }
+
+    case "set_drawer":
+      return { ...state, drawer: action.drawer }
 
     case "set_permission_mode":
       return {
