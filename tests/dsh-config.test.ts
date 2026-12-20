@@ -1,9 +1,14 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { listConfiguredMcpServers, listInstalledPlugins } from "../src/config/index.ts"
+import {
+  listConfiguredMcpServers,
+  listInstalledPlugins,
+  toggleMcpEnabled,
+  togglePluginEnabled,
+} from "../src/config/index.ts"
 
 describe("dsh-config reader ($DSH_HOME)", () => {
   it("returns empty arrays gracefully when $DSH_HOME does not exist", async () => {
@@ -70,6 +75,70 @@ describe("dsh-config reader ($DSH_HOME)", () => {
       assert.ok(internal)
       assert.equal(internal.transport, "streamable-http")
       assert.equal(internal.enabled, false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("toggles plugin bundle, cordis patch plugin, and MCP server enabled state while preserving comments", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "dsh-tui-toggle-"))
+    try {
+      const sdkDir = join(dir, "profiles", "sdk")
+      await mkdir(sdkDir, { recursive: true })
+      await writeFile(
+        join(sdkDir, "package.json"),
+        JSON.stringify({
+          name: "sdk-profile",
+          dependencies: { "@acme/dsh-plugin-git": "^1.0.0" },
+          dsh: { profile: { bundles: ["@acme/dsh-plugin-git"] } },
+        }),
+      )
+      const patchPath = join(sdkDir, "cordis.patch.yml")
+      await writeFile(
+        patchPath,
+        [
+          "# Keep this top comment",
+          "- id: mcp-manager",
+          "  name: '@deepseek-ai/dsh-mcp-manager'",
+          "  config:",
+          "    servers:",
+          "      github:",
+          "        transport: stdio",
+          "        command: npx",
+          "        enabled: true",
+          "- id: custom-plugin",
+          "  name: '@acme/custom-plugin'",
+          "  disabled: false",
+        ].join("\n") + "\n",
+      )
+
+      // Toggle bundle off then back on
+      const r1 = await togglePluginEnabled("@acme/dsh-plugin-git", { dshHome: dir, profile: "sdk" })
+      assert.equal(r1.enabled, false)
+      assert.equal(
+        (await listInstalledPlugins({ dshHome: dir, profile: "sdk" })).find((p) => p.name === "@acme/dsh-plugin-git")?.enabled,
+        false,
+      )
+      const r2 = await togglePluginEnabled("@acme/dsh-plugin-git", { dshHome: dir, profile: "sdk" })
+      assert.equal(r2.enabled, true)
+
+      // Toggle cordis patch plugin off
+      const r3 = await togglePluginEnabled("@acme/custom-plugin", { dshHome: dir, profile: "sdk" })
+      assert.equal(r3.enabled, false)
+      assert.equal(
+        (await listInstalledPlugins({ dshHome: dir, profile: "sdk" })).find((p) => p.name === "@acme/custom-plugin")?.enabled,
+        false,
+      )
+
+      // Toggle MCP server off then back on, preserving comment
+      const m1 = await toggleMcpEnabled("github", { dshHome: dir, profile: "sdk" })
+      assert.equal(m1.enabled, false)
+      assert.equal(
+        (await listConfiguredMcpServers({ dshHome: dir, profile: "sdk" })).find((s) => s.name === "github")?.enabled,
+        false,
+      )
+      const yamlAfter = await readFile(patchPath, "utf8")
+      assert.match(yamlAfter, /# Keep this top comment/)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

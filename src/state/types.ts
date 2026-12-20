@@ -93,16 +93,22 @@ export type LoginDialogState =
       readonly error?: string
     }
 
+export type DrawerKind = "plugins" | "mcp" | "sessions" | "models" | "modes" | "help"
+
 export interface BelowPromptDrawerItem {
+  readonly value: string
   readonly label: string
   readonly detail?: string
   readonly status?: "active" | "enabled" | "disabled" | "muted"
 }
 
 export interface BelowPromptDrawer {
+  readonly kind: DrawerKind
   readonly title: string
   readonly subtitle?: string
   readonly items: readonly BelowPromptDrawerItem[]
+  readonly filter: string
+  readonly selectedIndex: number
   readonly emptyMessage?: string
   readonly hint?: string
 }
@@ -160,6 +166,9 @@ export type TuiAction =
   | { type: "set_model_dialog"; open: boolean }
   | { type: "set_login_dialog"; dialog: LoginDialogState }
   | { type: "set_drawer"; drawer: BelowPromptDrawer | null }
+  | { type: "drawer_set_filter"; filter: string }
+  | { type: "drawer_move"; delta: -1 | 1 }
+  | { type: "drawer_update_items"; items: readonly BelowPromptDrawerItem[]; subtitle?: string }
   | { type: "set_permission_mode"; mode: PermissionMode }
   | { type: "set_plan_mode"; active: boolean }
   | { type: "set_model"; provider: string; model: string }

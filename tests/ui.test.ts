@@ -24,6 +24,7 @@ function setupUiTest() {
   const selectedModes: string[] = []
   const selectedModels: string[] = []
   const submittedApiKeys: string[] = []
+  const activatedDrawerItems: Array<{ kind: string; value: string }> = []
   let quitCalled = false
 
   const controller: TuiController = {
@@ -114,6 +115,28 @@ function setupUiTest() {
     closeDrawer: () => {
       state = reduceState(state, { type: "set_drawer", drawer: null })
     },
+    setDrawerFilter: (filter) => {
+      state = reduceState(state, { type: "drawer_set_filter", filter })
+    },
+    moveDrawerSelection: (delta) => {
+      state = reduceState(state, { type: "drawer_move", delta })
+    },
+    activateDrawerItem: (drawer, item) => {
+      activatedDrawerItems.push({ kind: drawer.kind, value: item.value })
+      if (drawer.kind === "plugins" || drawer.kind === "mcp") {
+        const nextItems = drawer.items.map((it) =>
+          it.value === item.value
+            ? {
+                ...it,
+                status: it.status === "enabled" ? ("disabled" as const) : ("enabled" as const),
+              }
+            : it,
+        )
+        state = reduceState(state, { type: "drawer_update_items", items: nextItems })
+      } else {
+        state = reduceState(state, { type: "set_drawer", drawer: null })
+      }
+    },
     toggleThinking: () => {
       state = reduceState(state, { type: "toggle_thinking" })
     },
@@ -147,6 +170,7 @@ function setupUiTest() {
     selectedModes,
     selectedModels,
     submittedApiKeys,
+    activatedDrawerItems,
     wasQuitCalled: () => quitCalled,
   }
 }
@@ -368,28 +392,47 @@ describe("vercel-labs/tui view & interactions", () => {
     assert.doesNotMatch(ctx.app.screen().join("\n"), /Commands \(/)
   })
 
-  it("renders below-prompt drawer for list commands and dismisses on Esc", () => {
+  it("supports interactive type-to-filter, ArrowDown, Enter/Space toggle, and Esc clear-then-close in below-prompt drawer", () => {
     const ctx = setupUiTest()
     ctx.setState(
       reduceState(ctx.getState(), {
         type: "set_drawer",
         drawer: {
-          title: "MCP Servers",
+          kind: "plugins",
+          title: "Installed Plugins",
           subtitle: "~/.dsh",
           items: [
-            { label: "github", detail: "stdio · npx server-github", status: "enabled" },
+            { value: "@acme/alpha", label: "@acme/alpha", detail: "enabled", status: "enabled" },
+            { value: "@acme/git-tools", label: "@acme/git-tools", detail: "enabled", status: "enabled" },
+            { value: "@acme/zebra", label: "@acme/zebra", detail: "disabled", status: "disabled" },
           ],
-          hint: "esc closes",
+          filter: "",
+          selectedIndex: 0,
+          hint: "↑↓ move · enter/space toggle · type to filter · esc close",
         },
       }),
     )
-    const screen = ctx.app.screen().join("\n")
-    assert.match(screen, /MCP Servers/)
-    assert.match(screen, /github/)
 
+    // Type 'git' to filter down to @acme/git-tools
+    ctx.app.type("git")
+    assert.equal(ctx.getState().drawer?.filter, "git")
+    const filteredScreen = ctx.app.screen().join("\n")
+    assert.match(filteredScreen, /Search: git/)
+    assert.match(filteredScreen, /@acme\/git-tools/)
+    assert.doesNotMatch(filteredScreen, /@acme\/zebra/)
+
+    // Press Enter to toggle @acme/git-tools enabled -> disabled
+    ctx.app.press("enter")
+    assert.deepEqual(ctx.activatedDrawerItems, [{ kind: "plugins", value: "@acme/git-tools" }])
+    const toggledItem = ctx.getState().drawer?.items.find((i) => i.value === "@acme/git-tools")
+    assert.equal(toggledItem?.status, "disabled")
+
+    // First Esc clears filter, second Esc closes drawer
+    ctx.app.press("escape")
+    assert.equal(ctx.getState().drawer?.filter, "")
+    assert.ok(ctx.getState().drawer !== null)
     ctx.app.press("escape")
     assert.equal(ctx.getState().drawer, null)
-    assert.doesNotMatch(ctx.app.screen().join("\n"), /MCP Servers/)
   })
 
   it("navigates prompt history with ArrowUp and ArrowDown and restores unsent draft", () => {

@@ -9,6 +9,8 @@ import {
 import {
   listConfiguredMcpServers,
   listInstalledPlugins,
+  toggleMcpEnabled,
+  togglePluginEnabled,
 } from "../config/index.ts"
 import type { HarnessClientLike } from "../client/index.ts"
 import type {
@@ -21,6 +23,8 @@ import {
   parseLocalSlashCommand,
   reduceState,
   SLASH_COMMANDS,
+  type BelowPromptDrawer,
+  type BelowPromptDrawerItem,
   type PermissionMode,
   type TuiAction,
   type TuiState,
@@ -277,6 +281,26 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
     }
   }
 
+  const buildPluginDrawerItems = async (): Promise<BelowPromptDrawerItem[]> => {
+    const plugins = await listInstalledPlugins({ dshHome: options.dshHome })
+    return plugins.map((p) => ({
+      value: p.name,
+      label: p.version ? `${p.name}@${p.version}` : p.name,
+      detail: `${p.enabled ? "enabled" : "disabled"} · ${p.source}`,
+      status: p.enabled ? "enabled" : "disabled",
+    }))
+  }
+
+  const buildMcpDrawerItems = async (): Promise<BelowPromptDrawerItem[]> => {
+    const servers = await listConfiguredMcpServers({ dshHome: options.dshHome })
+    return servers.map((s) => ({
+      value: s.name,
+      label: s.name,
+      detail: `${s.enabled ? "enabled" : "disabled"} · ${s.transport} · ${s.target} (${s.source})`,
+      status: s.enabled ? "enabled" : "disabled",
+    }))
+  }
+
   const handleSlashCommand = async (raw: string): Promise<boolean> => {
     const cmd = parseLocalSlashCommand(raw)
     if (!cmd) return false
@@ -286,14 +310,18 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
         dispatch({
           type: "set_drawer",
           drawer: {
+            kind: "help",
             title: "Commands",
             subtitle: `${SLASH_COMMANDS.length} available`,
             items: SLASH_COMMANDS.map((c) => ({
+              value: c.name,
               label: c.usage ? `${c.name} ${c.usage}` : c.name,
               detail: c.description,
               status: c.category === "dsh" ? "active" : "muted",
             })),
-            hint: "type / to autocomplete · alt+m cycle mode · ctrl+t thinking · ctrl+o tools · esc closes",
+            filter: "",
+            selectedIndex: 0,
+            hint: "↑↓ move · enter run · type to filter · esc close",
           },
         })
         return true
@@ -346,61 +374,69 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
         return true
       }
 
-      case "sessions":
-        if (cmd.listOnly) {
-          dispatch({
-            type: "set_drawer",
-            drawer: {
-              title: "Sessions",
-              subtitle: `${state.sessions.length}`,
-              items: state.sessions.map((s) => ({
-                label: s.title ? `${s.title} (${s.id})` : s.id,
-                detail: `${s.turnCount} turns · ${s.cwd}`,
-                status: s.id === state.sessionId ? "active" : "muted",
-              })),
-              emptyMessage: "(no sessions yet)",
-              hint: "/sessions to switch · /new to start fresh · esc closes",
-            },
-          })
-          return true
-        }
-        dispatch({ type: "set_sessions_dialog", open: true })
+      case "sessions": {
+        const items: BelowPromptDrawerItem[] = state.sessions.map((s) => ({
+          value: s.id,
+          label: s.title ? `${s.title} (${s.id})` : s.id,
+          detail: `${s.turnCount} turns · ${s.cwd}`,
+          status: s.id === state.sessionId ? "active" : "muted",
+        }))
+        const activeIdx = Math.max(0, items.findIndex((i) => i.value === state.sessionId))
+        dispatch({
+          type: "set_drawer",
+          drawer: {
+            kind: "sessions",
+            title: "Sessions",
+            subtitle: `${state.sessions.length}`,
+            items,
+            filter: "",
+            selectedIndex: activeIdx,
+            emptyMessage: "(no sessions yet)",
+            hint: "↑↓ move · enter switch · type to filter · esc close",
+          },
+        })
         return true
+      }
 
       case "mode": {
-        if (!cmd.target) {
-          dispatch({ type: "set_mode_dialog", open: true })
-          return true
-        }
-        if (cmd.target.trim().toLowerCase() === "list") {
+        if (!cmd.target || cmd.target.trim().toLowerCase() === "list") {
+          const items: BelowPromptDrawerItem[] = [
+            {
+              value: "workspace-write",
+              label: "workspace-write",
+              detail: "edit workspace, ask approvals",
+              status: !state.planMode && state.permissionMode === "workspace-write" ? "active" : "muted",
+            },
+            {
+              value: "read-only",
+              label: "read-only",
+              detail: "inspect only, ask approvals",
+              status: !state.planMode && state.permissionMode === "read-only" ? "active" : "muted",
+            },
+            {
+              value: "danger-full-access",
+              label: "danger-full-access",
+              detail: "full access, auto-approve",
+              status: !state.planMode && state.permissionMode === "danger-full-access" ? "active" : "muted",
+            },
+            {
+              value: "plan",
+              label: "plan",
+              detail: "toggle plan-only mode (/plan)",
+              status: state.planMode ? "active" : "muted",
+            },
+          ]
+          const activeIdx = Math.max(0, items.findIndex((i) => i.status === "active"))
           dispatch({
             type: "set_drawer",
             drawer: {
+              kind: "modes",
               title: "Modes",
               subtitle: state.planMode ? "plan" : state.permissionMode,
-              items: [
-                {
-                  label: "workspace-write",
-                  detail: "edit workspace, ask approvals",
-                  status: !state.planMode && state.permissionMode === "workspace-write" ? "active" : "muted",
-                },
-                {
-                  label: "read-only",
-                  detail: "inspect only, ask approvals",
-                  status: !state.planMode && state.permissionMode === "read-only" ? "active" : "muted",
-                },
-                {
-                  label: "danger-full-access",
-                  detail: "full access, auto-approve",
-                  status: !state.planMode && state.permissionMode === "danger-full-access" ? "active" : "muted",
-                },
-                {
-                  label: "plan",
-                  detail: "plan-only mode (/plan)",
-                  status: state.planMode ? "active" : "muted",
-                },
-              ],
-              hint: "/mode <preset> or alt+m to switch · esc closes",
+              items,
+              filter: "",
+              selectedIndex: activeIdx,
+              hint: "↑↓ move · enter select · type to filter · esc close",
             },
           })
           return true
@@ -419,23 +455,25 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       }
 
       case "model": {
-        if (!cmd.target) {
-          dispatch({ type: "set_model_dialog", open: true })
-          return true
-        }
-        if (cmd.target.trim().toLowerCase() === "list") {
+        if (!cmd.target || cmd.target.trim().toLowerCase() === "list") {
           const currentKey = `${state.provider}/${state.model}`
+          const items: BelowPromptDrawerItem[] = MODEL_PRESETS.map((p) => ({
+            value: p.value,
+            label: p.value,
+            detail: p.label,
+            status: p.value === currentKey ? "active" : "muted",
+          }))
+          const activeIdx = Math.max(0, items.findIndex((i) => i.value === currentKey))
           dispatch({
             type: "set_drawer",
             drawer: {
+              kind: "models",
               title: "Models",
               subtitle: currentKey,
-              items: MODEL_PRESETS.map((p) => ({
-                label: p.value,
-                detail: p.label,
-                status: p.value === currentKey ? "active" : "muted",
-              })),
-              hint: "/model <provider/model> or /model to pick · esc closes",
+              items,
+              filter: "",
+              selectedIndex: activeIdx,
+              hint: "↑↓ move · enter switch · type to filter · esc close",
             },
           })
           return true
@@ -450,19 +488,18 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       case "plugin": {
         const args = cmd.args?.trim() ?? ""
         if (!args || args.toLowerCase() === "list") {
-          const plugins = await listInstalledPlugins({ dshHome: options.dshHome })
+          const items = await buildPluginDrawerItems()
           dispatch({
             type: "set_drawer",
             drawer: {
+              kind: "plugins",
               title: "Installed Plugins",
               subtitle: "~/.dsh",
-              items: plugins.map((p) => ({
-                label: p.version ? `${p.name}@${p.version}` : p.name,
-                detail: `${p.enabled ? "enabled" : "disabled"} · ${p.source}`,
-                status: p.enabled ? "enabled" : "disabled",
-              })),
+              items,
+              filter: "",
+              selectedIndex: 0,
               emptyMessage: "(none installed in ~/.dsh)",
-              hint: "/plugin install <pkg> · /plugin remove <pkg> · esc closes",
+              hint: "↑↓ move · enter/space toggle · type to filter · /plugin install <pkg> · esc close",
             },
           })
           return true
@@ -474,19 +511,18 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       case "mcp": {
         const args = cmd.args?.trim() ?? ""
         if (!args || args.toLowerCase() === "list") {
-          const servers = await listConfiguredMcpServers({ dshHome: options.dshHome })
+          const items = await buildMcpDrawerItems()
           dispatch({
             type: "set_drawer",
             drawer: {
+              kind: "mcp",
               title: "MCP Servers",
               subtitle: "~/.dsh",
-              items: servers.map((s) => ({
-                label: s.name,
-                detail: `${s.transport} · ${s.target} (${s.source})`,
-                status: s.enabled ? "enabled" : "disabled",
-              })),
+              items,
+              filter: "",
+              selectedIndex: 0,
               emptyMessage: "(none configured in ~/.dsh)",
-              hint: "configure in ~/.dsh/profiles/*/cordis.patch.yml or dsh web · esc closes",
+              hint: "↑↓ move · enter/space toggle · type to filter · esc close",
             },
           })
           return true
@@ -710,6 +746,91 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
     },
     closeDrawer: () => {
       dispatch({ type: "set_drawer", drawer: null })
+    },
+    setDrawerFilter: (filter: string) => {
+      dispatch({ type: "drawer_set_filter", filter })
+    },
+    moveDrawerSelection: (delta: -1 | 1) => {
+      dispatch({ type: "drawer_move", delta })
+    },
+    activateDrawerItem: (drawer: BelowPromptDrawer, item: BelowPromptDrawerItem) => {
+      void (async () => {
+        switch (drawer.kind) {
+          case "plugins": {
+            try {
+              const res = await togglePluginEnabled(item.value, { dshHome: options.dshHome })
+              const items = await buildPluginDrawerItems()
+              dispatch({ type: "drawer_update_items", items })
+              dispatch({
+                type: "set_status_message",
+                message: `Plugin ${item.value}: ${res.enabled ? "enabled" : "disabled"} (saved to ~/.dsh)`,
+              })
+            } catch (error) {
+              dispatch({
+                type: "system_notice",
+                level: "error",
+                text: `Failed to toggle plugin: ${error instanceof Error ? error.message : String(error)}`,
+              })
+            }
+            return
+          }
+
+          case "mcp": {
+            try {
+              const res = await toggleMcpEnabled(item.value, { dshHome: options.dshHome })
+              const items = await buildMcpDrawerItems()
+              dispatch({ type: "drawer_update_items", items })
+              dispatch({
+                type: "set_status_message",
+                message: `MCP server ${item.value}: ${res.enabled ? "enabled" : "disabled"} (saved to ~/.dsh)`,
+              })
+            } catch (error) {
+              dispatch({
+                type: "system_notice",
+                level: "error",
+                text: `Failed to toggle MCP server: ${error instanceof Error ? error.message : String(error)}`,
+              })
+            }
+            return
+          }
+
+          case "sessions": {
+            dispatch({ type: "set_drawer", drawer: null })
+            dispatch({ type: "switch_session", sessionId: item.value })
+            return
+          }
+
+          case "models": {
+            dispatch({ type: "set_drawer", drawer: null })
+            const preset = MODEL_PRESETS.find((p) => p.value === item.value)
+            if (preset) {
+              await switchModelRoute(preset.provider, preset.model)
+            }
+            return
+          }
+
+          case "modes": {
+            dispatch({ type: "set_drawer", drawer: null })
+            const parsed = parseModeTarget(item.value)
+            if (parsed) {
+              await applyModeChange(parsed)
+            }
+            return
+          }
+
+          case "help": {
+            dispatch({ type: "set_drawer", drawer: null })
+            const cmd = SLASH_COMMANDS.find((c) => c.name === item.value)
+            if (!cmd) return
+            if (cmd.requiresArgs) {
+              dispatch({ type: "set_draft", value: `${cmd.name} ` })
+            } else {
+              controller.submitInput(cmd.name)
+            }
+            return
+          }
+        }
+      })()
     },
     toggleThinking: () => dispatch({ type: "toggle_thinking" }),
     toggleTools: () => dispatch({ type: "toggle_tools" }),

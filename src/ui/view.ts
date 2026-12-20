@@ -23,7 +23,10 @@ import {
 import { maskSecret } from "../auth/index.ts"
 import type { ApprovalOutcome, SdkUserQuestionResult } from "../protocol/index.ts"
 import {
+  filterDrawerItems,
   filterSlashCommands,
+  type BelowPromptDrawer,
+  type BelowPromptDrawerItem,
   type PermissionMode,
   type TuiState,
 } from "../state/index.ts"
@@ -62,6 +65,26 @@ const AutocompletePopup = definePrimitive({
 })
 
 const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+interface InlineDrawerLayerProps extends RootProps {
+  open: boolean
+  onKey: (key: Key) => boolean
+}
+
+const InlineDrawerLayer = definePrimitive({
+  name: "inline-list-drawer",
+  raised: false,
+  state: (_ctx: PrimitiveContext<InlineDrawerLayerProps>) => ({}),
+  api: () => ({}),
+  slots: (slot, Root) => {
+    const Content = slot("content", {
+      trap: { modal: true },
+      present: (part) => part.props.open,
+      keysFirst: (key, part) => part.props.onKey(key),
+    })
+    return { Root, Content }
+  },
+})
 
 export const MODEL_PRESETS: readonly { value: string; label: string; provider: string; model: string }[] = [
   {
@@ -116,6 +139,9 @@ export interface TuiController {
   signOutAccount(): void
   closeLoginDialog(): void
   closeDrawer(): void
+  setDrawerFilter(filter: string): void
+  moveDrawerSelection(delta: -1 | 1): void
+  activateDrawerItem(drawer: BelowPromptDrawer, item: BelowPromptDrawerItem): void
   toggleThinking(): void
   toggleTools(): void
   quit(): void
@@ -355,10 +381,11 @@ export function createView(controller: TuiController): (frame: Frame) => void {
         textareaApi = root.api
         const inputRows = Math.min(5, Math.max(1, root.api.rows(Math.max(10, contentCols - 2))))
         const maxDrawerItems = 7
+        const filteredDrawerItems = state.drawer ? filterDrawerItems(state.drawer) : []
         const drawerVisibleItems = state.drawer
-          ? Math.max(1, Math.min(maxDrawerItems, state.drawer.items.length))
+          ? Math.max(1, Math.min(maxDrawerItems, filteredDrawerItems.length))
           : 0
-        // 1 header + visible items + optional 1 hint row
+        // 1 title/search header + visible items + optional 1 hint row
         const drawerRows = state.drawer
           ? Math.min(
               Math.max(0, frame.rect.rows - inputRows - 6),
@@ -719,64 +746,156 @@ export function createView(controller: TuiController): (frame: Frame) => void {
             ),
         )
 
-        // ── Below-Prompt Inline Drawer (/plugin list, /mcp list, /model list, /mode list, /sessions list, /help) ──
-        if (state.drawer && drawerArea.rows >= 2) {
-          const d = state.drawer
-          let dy = drawerArea.y
-          let dx = text(frame, 2, dy, `↳ ${d.title}`, accent)
-          if (d.subtitle) {
-            dx = text(frame, dx + 1, dy, `(${d.subtitle})`, muted)
-          }
-          if (d.items.length > maxDrawerItems) {
-            text(
-              frame,
-              dx + 2,
-              dy,
-              `showing ${Math.min(maxDrawerItems, Math.max(0, drawerArea.rows - (d.hint ? 2 : 1)))} of ${d.items.length}`,
-              muted,
-            )
-          }
-          dy += 1
-
-          const itemBudget = Math.max(0, drawerArea.rows - 1 - (d.hint ? 1 : 0))
-          if (d.items.length === 0) {
-            if (itemBudget > 0) {
-              text(
-                frame,
-                4,
-                dy,
-                truncate(d.emptyMessage ?? "(none)", Math.max(10, contentCols - 2)),
-                muted,
-              )
-              dy += 1
-            }
-          } else {
-            const shown = d.items.slice(0, itemBudget)
-            for (const item of shown) {
-              const icon =
-                item.status === "active"
-                  ? { text: "● ", style: accent }
-                  : item.status === "enabled"
-                    ? { text: "● ", style: good }
-                    : item.status === "disabled"
-                      ? { text: "○ ", style: muted }
-                      : { text: "· ", style: muted }
-              let ix = text(frame, 4, dy, icon.text, icon.style)
-              ix = text(frame, ix, dy, item.label, item.status === "active" ? bold : item.status === "disabled" ? muted : bold)
-              if (item.detail) {
-                const avail = Math.max(0, totalCols - ix - 4)
-                if (avail > 4) {
-                  text(frame, ix + 2, dy, truncate(item.detail, avail), muted)
+        // ── Below-Prompt Interactive Type-to-Filter Drawer ──────────────────
+        const activeDrawer = !hasModal ? state.drawer : null
+        const showDrawer = activeDrawer !== null && drawerArea.rows >= 2
+        InlineDrawerLayer.Root(
+          frame,
+          {
+            id: "inline-drawer",
+            open: showDrawer,
+            onKey: (key) => {
+              if (!activeDrawer) return false
+              if (matchesShortcut(key, "ctrl+c")) {
+                controller.quit()
+                return true
+              }
+              if (key.name === "escape") {
+                if (activeDrawer.filter.length > 0) {
+                  controller.setDrawerFilter("")
+                } else {
+                  controller.closeDrawer()
+                }
+                return true
+              }
+              if (key.name === "up" && !key.ctrl && !key.alt && !key.shift) {
+                controller.moveDrawerSelection(-1)
+                return true
+              }
+              if (key.name === "down" && !key.ctrl && !key.alt && !key.shift) {
+                controller.moveDrawerSelection(1)
+                return true
+              }
+              if (key.name === "backspace") {
+                if (activeDrawer.filter.length > 0) {
+                  controller.setDrawerFilter(activeDrawer.filter.slice(0, -1))
+                }
+                return true
+              }
+              const isSpace = key.name === "char" && !key.ctrl && !key.alt && key.text === " "
+              if (key.name === "enter" || (isSpace && activeDrawer.filter.length === 0)) {
+                const selected = filteredDrawerItems[activeDrawer.selectedIndex]
+                if (selected) {
+                  controller.activateDrawerItem(activeDrawer, selected)
+                }
+                return true
+              }
+              if (isSpace && activeDrawer.filter.length > 0) {
+                controller.setDrawerFilter(`${activeDrawer.filter} `)
+                return true
+              }
+              if (key.name === "paste" && key.text) {
+                controller.setDrawerFilter(activeDrawer.filter + key.text.replace(/[\r\n]/g, ""))
+                return true
+              }
+              if (key.name === "char" && !key.ctrl && !key.alt && key.text) {
+                controller.setDrawerFilter(activeDrawer.filter + key.text)
+                return true
+              }
+              return true
+            },
+          },
+          (drawerRoot) =>
+            InlineDrawerLayer.Content(drawerRoot, drawerArea, () => {
+              if (!showDrawer || !activeDrawer) return
+              const d = activeDrawer
+              let dy = drawerArea.y
+              let dx = text(frame, 2, dy, `↳ ${d.title}`, accent)
+              if (d.subtitle) {
+                dx = text(frame, dx + 1, dy, `(${d.subtitle})`, muted)
+              }
+              const searchDisplay = d.filter ? `Search: ${d.filter}▍` : "Search: type to filter…"
+              dx = text(frame, dx + 2, dy, searchDisplay, d.filter ? accentSoft : muted)
+              if (filteredDrawerItems.length > 0) {
+                const counter = `${d.selectedIndex + 1}/${filteredDrawerItems.length}`
+                const cx = Math.max(dx + 2, totalCols - counter.length - 2)
+                if (cx + counter.length <= totalCols) {
+                  text(frame, cx, dy, counter, muted)
                 }
               }
               dy += 1
-            }
-          }
 
-          if (d.hint && dy < drawerArea.y + drawerArea.rows) {
-            text(frame, 4, dy, truncate(d.hint, Math.max(10, contentCols - 2)), muted)
-          }
-        }
+              const itemBudget = Math.max(0, drawerArea.rows - 1 - (d.hint ? 1 : 0))
+              if (filteredDrawerItems.length === 0) {
+                if (itemBudget > 0) {
+                  const emptyText = d.filter
+                    ? `(no matches for "${d.filter}")`
+                    : (d.emptyMessage ?? "(none)")
+                  text(frame, 4, dy, truncate(emptyText, Math.max(10, contentCols - 2)), muted)
+                  dy += 1
+                }
+              } else {
+                let start = 0
+                if (d.selectedIndex >= itemBudget && itemBudget > 0) {
+                  start = Math.min(
+                    filteredDrawerItems.length - itemBudget,
+                    d.selectedIndex - itemBudget + 1,
+                  )
+                }
+                const shown = filteredDrawerItems.slice(start, start + itemBudget)
+                shown.forEach((item, offset) => {
+                  const isSelected = start + offset === d.selectedIndex
+                  if (isSelected) {
+                    paint(
+                      frame,
+                      { x: 2, y: dy, columns: Math.max(10, totalCols - 4), rows: 1 },
+                      highlightStyle,
+                    )
+                  }
+                  const icon =
+                    item.status === "active"
+                      ? { text: "● ", style: isSelected ? highlightStyle : accent }
+                      : item.status === "enabled"
+                        ? { text: "● ", style: isSelected ? highlightStyle : good }
+                        : item.status === "disabled"
+                          ? { text: "○ ", style: isSelected ? highlightStyle : muted }
+                          : { text: "· ", style: isSelected ? highlightStyle : muted }
+                  let ix = text(
+                    frame,
+                    3,
+                    dy,
+                    isSelected ? "▸ " : "  ",
+                    isSelected ? highlightStyle : muted,
+                  )
+                  ix = text(frame, ix, dy, icon.text, icon.style)
+                  ix = text(
+                    frame,
+                    ix,
+                    dy,
+                    item.label,
+                    isSelected ? highlightStyle : item.status === "disabled" ? muted : bold,
+                  )
+                  if (item.detail) {
+                    const avail = Math.max(0, totalCols - ix - 4)
+                    if (avail > 4) {
+                      text(
+                        frame,
+                        ix + 2,
+                        dy,
+                        truncate(item.detail, avail),
+                        isSelected ? highlightStyle : muted,
+                      )
+                    }
+                  }
+                  dy += 1
+                })
+              }
+
+              if (d.hint && dy < drawerArea.y + drawerArea.rows) {
+                text(frame, 4, dy, truncate(d.hint, Math.max(10, contentCols - 2)), muted)
+              }
+            }),
+        )
 
         // ── Footer Status / Hints ───────────────────────────────────────────
         if (state.sessionStatus === "running") {

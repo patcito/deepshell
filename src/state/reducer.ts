@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto"
 import type { ContentBlock, SessionEvent, TokenUsage } from "../protocol/index.ts"
 import { formatHelpMarkdown } from "./commands.ts"
 import type {
+  BelowPromptDrawer,
+  BelowPromptDrawerItem,
   LocalSlashCommand,
   PermissionMode,
   SessionSummary,
@@ -10,6 +12,18 @@ import type {
   TuiAction,
   TuiState,
 } from "./types.ts"
+
+/** Case-insensitive filter across item label, detail, and value. */
+export function filterDrawerItems(drawer: BelowPromptDrawer): readonly BelowPromptDrawerItem[] {
+  const q = drawer.filter.trim().toLowerCase()
+  if (!q) return drawer.items
+  return drawer.items.filter(
+    (item) =>
+      item.label.toLowerCase().includes(q) ||
+      item.value.toLowerCase().includes(q) ||
+      (item.detail?.toLowerCase().includes(q) ?? false),
+  )
+}
 
 export interface InitialStateOptions {
   sessionId: string
@@ -673,6 +687,51 @@ export function reduceState(state: TuiState, action: TuiAction): TuiState {
 
     case "set_drawer":
       return { ...state, drawer: action.drawer }
+
+    case "drawer_set_filter": {
+      if (!state.drawer) return state
+      return {
+        ...state,
+        drawer: {
+          ...state.drawer,
+          filter: action.filter,
+          selectedIndex: 0,
+        },
+      }
+    }
+
+    case "drawer_move": {
+      if (!state.drawer) return state
+      const filtered = filterDrawerItems(state.drawer)
+      if (filtered.length === 0) return state
+      const nextIdx = (state.drawer.selectedIndex + action.delta + filtered.length) % filtered.length
+      return {
+        ...state,
+        drawer: {
+          ...state.drawer,
+          selectedIndex: nextIdx,
+        },
+      }
+    }
+
+    case "drawer_update_items": {
+      if (!state.drawer) return state
+      const nextDrawer: BelowPromptDrawer = {
+        ...state.drawer,
+        items: action.items,
+        ...(action.subtitle !== undefined ? { subtitle: action.subtitle } : {}),
+      }
+      const filtered = filterDrawerItems(nextDrawer)
+      const clampedIndex =
+        filtered.length === 0 ? 0 : Math.min(state.drawer.selectedIndex, filtered.length - 1)
+      return {
+        ...state,
+        drawer: {
+          ...nextDrawer,
+          selectedIndex: clampedIndex,
+        },
+      }
+    }
 
     case "set_permission_mode":
       return {
