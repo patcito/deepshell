@@ -263,6 +263,7 @@ export async function main(): Promise<void> {
     client,
     clientFactory,
     cwd: options.cwd,
+    ...(options.dshHome ? { dshHome: options.dshHome } : {}),
     provider: options.provider,
     model: options.model,
     sessionId: options.session,

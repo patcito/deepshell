@@ -15,6 +15,7 @@ import {
   truncate,
   wrap,
 } from "tui"
+import { maskSecret } from "../auth/index.ts"
 import type { ApprovalOutcome, SdkUserQuestionResult } from "../protocol/index.ts"
 import type { PermissionMode, TuiState } from "../state/index.ts"
 import { COLORS } from "./theme.ts"
@@ -67,6 +68,12 @@ export interface TuiController {
   closeModeDialog(): void
   selectModel(provider: string, model: string): void
   closeModelDialog(): void
+  startOAuthLogin(): void
+  startApiKeyLogin(): void
+  submitApiKey(apiKey: string): void
+  useLoginProvider(provider: "deepseek-account" | "deepseek-official"): void
+  signOutAccount(): void
+  closeLoginDialog(): void
   toggleThinking(): void
   toggleTools(): void
   quit(): void
@@ -152,6 +159,14 @@ export function createKeyHandler(controller: TuiController): (key: Key, frame: F
       return false
     }
 
+    if (state.loginDialog.open) {
+      if (matchesShortcut(key, "escape")) {
+        controller.closeLoginDialog()
+        return true
+      }
+      return false
+    }
+
     if (matchesShortcut(key, "alt+m") || matchesShortcut(key, "shift+tab")) {
       controller.cycleMode()
       return true
@@ -178,6 +193,8 @@ export function createView(controller: TuiController): (frame: Frame) => void {
   let highlightedQuestionOption = ""
   let highlightedMode = "workspace-write"
   let highlightedModel = ""
+  let highlightedLoginOption = "oauth"
+  let apiKeyBuffer = ""
 
   return (frame: Frame) => {
     markdown ??= createMarkdown(frame.styles, frame.theme)
@@ -203,7 +220,12 @@ export function createView(controller: TuiController): (frame: Frame) => void {
       state.pendingQuestions.length > 0 ||
       state.sessionsDialogOpen ||
       state.modeDialogOpen ||
-      state.modelDialogOpen
+      state.modelDialogOpen ||
+      state.loginDialog.open
+
+    if (!state.loginDialog.open || state.loginDialog.step !== "api-key") {
+      apiKeyBuffer = ""
+    }
 
     Textarea.Root(
       frame,
@@ -789,6 +811,187 @@ export function createView(controller: TuiController): (frame: Frame) => void {
                   (menu) => Listbox.Content(menu, { ...content.rect, y, rows: 6 }),
                 )
                 text(frame, x + 1, y + 8, truncate("↑↓ select · enter switch · esc close", innerWidth), muted)
+              },
+            ),
+        )
+
+        // ── Login Modal (/login) ────────────────────────────────────────────
+        const login = state.loginDialog
+        const showLogin =
+          approval === undefined &&
+          questionReq === undefined &&
+          !showSessions &&
+          !showMode &&
+          !showModel &&
+          login.open
+        Dialog.Root(
+          frame,
+          {
+            id: "login-dialog",
+            open: showLogin,
+            title:
+              login.open && login.step === "api-key"
+                ? " Enter DeepSeek API Key "
+                : login.open && login.step === "oauth-waiting"
+                  ? " DeepSeek Account Sign-In "
+                  : " Login / Authentication ",
+            keys: (key) => {
+              if (!login.open) return false
+              if (login.step === "api-key") {
+                if (key.name === "escape") {
+                  apiKeyBuffer = ""
+                  controller.closeLoginDialog()
+                  return true
+                }
+                if (key.name === "enter") {
+                  const secret = apiKeyBuffer
+                  apiKeyBuffer = ""
+                  controller.submitApiKey(secret)
+                  return true
+                }
+                if (key.name === "backspace") {
+                  apiKeyBuffer = apiKeyBuffer.slice(0, -1)
+                  return true
+                }
+                if (key.name === "paste" && key.text) {
+                  apiKeyBuffer += key.text.replace(/[\r\n]/g, "")
+                  return true
+                }
+                if (key.name === "char" && !key.ctrl && !key.alt && key.text) {
+                  apiKeyBuffer += key.text
+                  return true
+                }
+                return true
+              }
+              if (login.step === "oauth-waiting") {
+                if (key.name === "escape") {
+                  controller.closeLoginDialog()
+                  return true
+                }
+                return true
+              }
+              return false
+            },
+            onOpenChange: (open) => {
+              if (!open) {
+                apiKeyBuffer = ""
+                controller.closeLoginDialog()
+              }
+            },
+          },
+          (dialogRoot) =>
+            Dialog.Content(
+              dialogRoot,
+              center(frame.rect, Math.min(68, totalCols - 4), 13),
+              (content) => {
+                if (!showLogin || !login.open) return
+                const { x, y, columns } = content.rect
+                const innerWidth = Math.max(10, columns - 2)
+
+                if (login.step === "menu") {
+                  const acctStatus = login.accountSignedIn ? "signed in" : "not signed in"
+                  const keyStatus = login.apiKeyConfigured
+                    ? `configured (${login.apiKeySource})`
+                    : "not set"
+                  text(
+                    frame,
+                    x + 1,
+                    y,
+                    truncate(`Account: ${acctStatus}  ·  API Key: ${keyStatus}`, innerWidth),
+                    muted,
+                  )
+                  const items: { value: string; label: string }[] = [
+                    {
+                      value: "oauth",
+                      label: "DeepSeek Account (Subscription / Google OAuth)",
+                    },
+                    {
+                      value: "api-key",
+                      label: "DeepSeek API Key (sk-...)",
+                    },
+                  ]
+                  if (login.accountSignedIn) {
+                    items.push({
+                      value: "use-account",
+                      label: "Use DeepSeek Account (deepseek-account)",
+                    })
+                  }
+                  if (login.apiKeyConfigured) {
+                    items.push({
+                      value: "use-api-key",
+                      label: "Use DeepSeek API Key (deepseek-official)",
+                    })
+                  }
+                  if (login.accountSignedIn) {
+                    items.push({
+                      value: "sign-out",
+                      label: "Sign out of DeepSeek Account",
+                    })
+                  }
+                  if (!items.some((i) => i.value === highlightedLoginOption)) {
+                    highlightedLoginOption = items[0]?.value ?? "oauth"
+                  }
+                  Listbox.Root(
+                    frame,
+                    {
+                      id: "login-options",
+                      label: "Login Options",
+                      items,
+                      typeahead: false,
+                      highlighted: highlightedLoginOption,
+                      onHighlight: (value) => {
+                        highlightedLoginOption = value
+                      },
+                      onValueChange: (value) => {
+                        if (value === "oauth") controller.startOAuthLogin()
+                        else if (value === "api-key") controller.startApiKeyLogin()
+                        else if (value === "use-account") controller.useLoginProvider("deepseek-account")
+                        else if (value === "use-api-key") controller.useLoginProvider("deepseek-official")
+                        else if (value === "sign-out") controller.signOutAccount()
+                      },
+                    },
+                    (menu) => Listbox.Content(menu, { ...content.rect, y: y + 2, rows: 6 }),
+                  )
+                  if (login.error) {
+                    text(frame, x + 1, y + 9, truncate(login.error, innerWidth), danger)
+                  }
+                  text(frame, x + 1, y + 10, truncate("↑↓ select · enter choose · esc close", innerWidth), muted)
+                  return
+                }
+
+                if (login.step === "api-key") {
+                  text(
+                    frame,
+                    x + 1,
+                    y,
+                    truncate("Paste or type your DEEPSEEK_API_KEY (saved to ~/.dsh/.credentials.yaml, 0600):", innerWidth),
+                    muted,
+                  )
+                  const masked = maskSecret(apiKeyBuffer)
+                  const visibleMasked =
+                    masked.length > innerWidth - 4
+                      ? `…${masked.slice(-(innerWidth - 5))}`
+                      : masked
+                  text(frame, x + 1, y + 2, `❯ ${visibleMasked}▍`, bold)
+                  if (login.error) {
+                    text(frame, x + 1, y + 4, truncate(login.error, innerWidth), danger)
+                  }
+                  text(frame, x + 1, y + 10, truncate("enter save · backspace delete · esc cancel", innerWidth), muted)
+                  return
+                }
+
+                // step === "oauth-waiting"
+                text(frame, x + 1, y, `${spin} Waiting for browser sign-in...`, accent)
+                if (login.authorizeUrl) {
+                  text(frame, x + 1, y + 2, "If the browser did not open, visit:", muted)
+                  const urlLines = wrap(login.authorizeUrl, innerWidth).slice(0, 5)
+                  urlLines.forEach((line, idx) => {
+                    text(frame, x + 1, y + 3 + idx, line, accentSoft)
+                  })
+                } else {
+                  text(frame, x + 1, y + 2, "Contacting platform.deepseek.com...", muted)
+                }
+                text(frame, x + 1, y + 10, truncate("esc cancel sign-in", innerWidth), muted)
               },
             ),
         )

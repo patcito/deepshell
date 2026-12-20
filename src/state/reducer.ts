@@ -50,6 +50,7 @@ export function createInitialState(options: InitialStateOptions): TuiState {
     sessionsDialogOpen: false,
     modeDialogOpen: false,
     modelDialogOpen: false,
+    loginDialog: { open: false },
     draft: "",
     statusMessage: null,
     lastError: null,
@@ -59,6 +60,7 @@ export function createInitialState(options: InitialStateOptions): TuiState {
 export const HELP_TEXT = [
   "### TUI Commands",
   "- `/help` — Show this help",
+  "- `/login [account|api-key]` — Sign in with DeepSeek Account (Google/OAuth) or set a DeepSeek API key",
   "- `/mode [preset]` (`Alt+M`) — Switch permission/plan mode (`workspace-write`, `read-only`, `danger-full-access`, `plan`)",
   "- `/model [provider/model]` — Switch active model/provider",
   "- `/plugin [list|install <pkg>]` — Manage plugins via `dsh`'s `plugin_manager` tool",
@@ -92,6 +94,16 @@ export function parseLocalSlashCommand(raw: string): LocalSlashCommand | null {
   switch (cmd?.toLowerCase()) {
     case "/help":
       return { kind: "help" }
+    case "/login": {
+      const lower = arg.toLowerCase()
+      if (lower === "account" || lower === "oauth" || lower === "sub" || lower === "google") {
+        return { kind: "login", target: "account" }
+      }
+      if (lower === "api-key" || lower === "apikey" || lower === "key") {
+        return { kind: "login", target: "api-key" }
+      }
+      return { kind: "login" }
+    }
     case "/new":
       return { kind: "new" }
     case "/sessions":
@@ -652,6 +664,9 @@ export function reduceState(state: TuiState, action: TuiAction): TuiState {
 
     case "set_model_dialog":
       return { ...state, modelDialogOpen: action.open }
+
+    case "set_login_dialog":
+      return { ...state, loginDialog: action.dialog }
 
     case "set_permission_mode":
       return {

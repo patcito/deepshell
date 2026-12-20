@@ -91,6 +91,7 @@ node src/index.ts --session <session-id> --resume
 | Command | Description |
 | --- | --- |
 | `/help` | Show TUI & native `dsh` protocol commands |
+| `/login [account\|api-key]` | Sign in with DeepSeek Account (Subscription / Google PKCE OAuth) or save a masked `DEEPSEEK_API_KEY` to `~/.dsh/.credentials.yaml` (`0600`) |
 | `/mode [preset]` | Open mode picker or switch directly (`workspace-write`, `read-only`, `danger-full-access`, `plan`) |
 | `/model [provider/model]` | Open model picker or switch live provider/model route |
 | `/plugin [list\|install <pkg>]` | Manage plugins via `dsh`'s `plugin_manager` tool |

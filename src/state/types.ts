@@ -81,6 +81,18 @@ export interface TokenTotals {
 export type ConnectionState = "connecting" | "ready" | "error" | "closed"
 export type PermissionMode = "workspace-write" | "read-only" | "danger-full-access"
 
+export type LoginDialogState =
+  | { readonly open: false }
+  | {
+      readonly open: true
+      readonly step: "menu" | "api-key" | "oauth-waiting"
+      readonly accountSignedIn: boolean
+      readonly apiKeyConfigured: boolean
+      readonly apiKeySource: "credentials" | "env" | "none"
+      readonly authorizeUrl?: string
+      readonly error?: string
+    }
+
 export interface TuiState {
   readonly connection: ConnectionState
   readonly serverInfo: InitializeResult["serverInfo"] | null
@@ -103,6 +115,7 @@ export interface TuiState {
   readonly sessionsDialogOpen: boolean
   readonly modeDialogOpen: boolean
   readonly modelDialogOpen: boolean
+  readonly loginDialog: LoginDialogState
   readonly draft: string
   readonly statusMessage: string | null
   readonly lastError: string | null
@@ -128,6 +141,7 @@ export type TuiAction =
   | { type: "set_sessions_dialog"; open: boolean }
   | { type: "set_mode_dialog"; open: boolean }
   | { type: "set_model_dialog"; open: boolean }
+  | { type: "set_login_dialog"; dialog: LoginDialogState }
   | { type: "set_permission_mode"; mode: PermissionMode }
   | { type: "set_plan_mode"; active: boolean }
   | { type: "set_model"; provider: string; model: string }
@@ -137,6 +151,7 @@ export type TuiAction =
 
 export type LocalSlashCommand =
   | { kind: "help" }
+  | { kind: "login"; target?: "account" | "api-key" }
   | { kind: "new" }
   | { kind: "sessions" }
   | { kind: "mode"; target?: string }

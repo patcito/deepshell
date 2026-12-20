@@ -23,6 +23,7 @@ function setupUiTest() {
   const resolvedQuestions: Array<{ requestId: string; result: SdkUserQuestionResult }> = []
   const selectedModes: string[] = []
   const selectedModels: string[] = []
+  const submittedApiKeys: string[] = []
   let quitCalled = false
 
   const controller: TuiController = {
@@ -71,6 +72,45 @@ function setupUiTest() {
     closeModelDialog: () => {
       state = reduceState(state, { type: "set_model_dialog", open: false })
     },
+    startOAuthLogin: () => {
+      state = reduceState(state, {
+        type: "set_login_dialog",
+        dialog: {
+          open: true,
+          step: "oauth-waiting",
+          accountSignedIn: false,
+          apiKeyConfigured: false,
+          apiKeySource: "none",
+          authorizeUrl: "https://platform.deepseek.com/dsh/authorize?id=demo",
+        },
+      })
+    },
+    startApiKeyLogin: () => {
+      state = reduceState(state, {
+        type: "set_login_dialog",
+        dialog: {
+          open: true,
+          step: "api-key",
+          accountSignedIn: false,
+          apiKeyConfigured: false,
+          apiKeySource: "none",
+        },
+      })
+    },
+    submitApiKey: (apiKey) => {
+      submittedApiKeys.push(apiKey)
+      state = reduceState(state, { type: "set_login_dialog", dialog: { open: false } })
+    },
+    useLoginProvider: (provider) => {
+      state = reduceState(state, { type: "set_model", provider, model: "deepseek-flash" })
+      state = reduceState(state, { type: "set_login_dialog", dialog: { open: false } })
+    },
+    signOutAccount: () => {
+      state = reduceState(state, { type: "set_login_dialog", dialog: { open: false } })
+    },
+    closeLoginDialog: () => {
+      state = reduceState(state, { type: "set_login_dialog", dialog: { open: false } })
+    },
     toggleThinking: () => {
       state = reduceState(state, { type: "toggle_thinking" })
     },
@@ -103,6 +143,7 @@ function setupUiTest() {
     resolvedQuestions,
     selectedModes,
     selectedModels,
+    submittedApiKeys,
     wasQuitCalled: () => quitCalled,
   }
 }
@@ -236,5 +277,47 @@ describe("vercel-labs/tui view & interactions", () => {
     assert.match(ctx.app.screen().join("\n"), /Switch Model/)
     ctx.app.press("escape")
     assert.equal(ctx.getState().modelDialogOpen, false)
+  })
+
+  it("renders /login modal and masks API key input without leaking plaintext", () => {
+    const ctx = setupUiTest()
+    ctx.setState(
+      reduceState(ctx.getState(), {
+        type: "set_login_dialog",
+        dialog: {
+          open: true,
+          step: "menu",
+          accountSignedIn: false,
+          apiKeyConfigured: false,
+          apiKeySource: "none",
+        },
+      }),
+    )
+    const menuScreen = ctx.app.screen().join("\n")
+    assert.match(menuScreen, /Login \/ Authentication/)
+    assert.match(menuScreen, /DeepSeek Account/)
+    assert.match(menuScreen, /DeepSeek API Key/)
+
+    // Switch to masked API key step, type secret, verify masked output on screen
+    ctx.setState(
+      reduceState(ctx.getState(), {
+        type: "set_login_dialog",
+        dialog: {
+          open: true,
+          step: "api-key",
+          accountSignedIn: false,
+          apiKeyConfigured: false,
+          apiKeySource: "none",
+        },
+      }),
+    )
+    ctx.app.type("sk-secret-42")
+    const maskedScreen = ctx.app.screen().join("\n")
+    assert.match(maskedScreen, /\*{12}/)
+    assert.doesNotMatch(maskedScreen, /sk-secret-42/)
+
+    ctx.app.press("enter")
+    assert.deepEqual(ctx.submittedApiKeys, ["sk-secret-42"])
+    assert.equal(ctx.getState().loginDialog.open, false)
   })
 })

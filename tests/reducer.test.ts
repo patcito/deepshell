@@ -207,6 +207,9 @@ describe("state reducer", () => {
 
   it("parses local slash commands and passes through native dsh commands", () => {
     assert.deepEqual(parseLocalSlashCommand("/help"), { kind: "help" })
+    assert.deepEqual(parseLocalSlashCommand("/login"), { kind: "login" })
+    assert.deepEqual(parseLocalSlashCommand("/login account"), { kind: "login", target: "account" })
+    assert.deepEqual(parseLocalSlashCommand("/login api-key"), { kind: "login", target: "api-key" })
     assert.deepEqual(parseLocalSlashCommand("/new"), { kind: "new" })
     assert.deepEqual(parseLocalSlashCommand("/sessions"), { kind: "sessions" })
     assert.deepEqual(parseLocalSlashCommand("/mode"), { kind: "mode" })

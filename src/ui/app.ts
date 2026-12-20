@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto"
 import { runApp } from "tui"
+import {
+  clearAccountGrant,
+  inspectAuthStatus,
+  runDeepSeekAccountLogin,
+  saveApiKey,
+} from "../auth/index.ts"
 import type { HarnessClientLike } from "../client/index.ts"
 import type {
   ApprovalOutcome,
@@ -27,9 +33,10 @@ const PERMISSION_CYCLE: readonly PermissionMode[] = [
 
 export interface StartTuiAppOptions {
   client: HarnessClientLike
-  /** Optional factory to spawn a fresh client when switching provider/model via `/model`. */
+  /** Optional factory to spawn a fresh client when switching provider/model via `/model` or `/login`. */
   clientFactory?: () => HarnessClientLike
   cwd: string
+  dshHome?: string
   provider: string
   model: string
   sessionId?: string
@@ -91,6 +98,7 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
   let shuttingDown = false
   let reinitializing = false
   let lastPromptSummary = ""
+  let oauthAbort: AbortController | undefined
   let unsubNotify: () => void = () => {}
   let unsubExit: () => void = () => {}
 
@@ -274,6 +282,48 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
         dispatch({ type: "system_notice", level: "info", text: HELP_TEXT })
         return true
 
+      case "login": {
+        const status = await inspectAuthStatus({ dshHome: options.dshHome })
+        if (cmd.target === "account") {
+          dispatch({
+            type: "set_login_dialog",
+            dialog: {
+              open: true,
+              step: "oauth-waiting",
+              accountSignedIn: status.accountSignedIn,
+              apiKeyConfigured: status.apiKeyConfigured,
+              apiKeySource: status.apiKeySource,
+            },
+          })
+          controller.startOAuthLogin()
+          return true
+        }
+        if (cmd.target === "api-key") {
+          dispatch({
+            type: "set_login_dialog",
+            dialog: {
+              open: true,
+              step: "api-key",
+              accountSignedIn: status.accountSignedIn,
+              apiKeyConfigured: status.apiKeyConfigured,
+              apiKeySource: status.apiKeySource,
+            },
+          })
+          return true
+        }
+        dispatch({
+          type: "set_login_dialog",
+          dialog: {
+            open: true,
+            step: "menu",
+            accountSignedIn: status.accountSignedIn,
+            apiKeyConfigured: status.apiKeyConfigured,
+            apiKeySource: status.apiKeySource,
+          },
+        })
+        return true
+      }
+
       case "new": {
         const nextId = `session-${randomUUID().replaceAll("-", "").slice(0, 12)}`
         dispatch({ type: "new_session", sessionId: nextId })
@@ -443,11 +493,135 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
     closeModelDialog: () => {
       dispatch({ type: "set_model_dialog", open: false })
     },
+    startOAuthLogin: () => {
+      oauthAbort?.abort(new Error("Superseded by new sign-in"))
+      const ac = new AbortController()
+      oauthAbort = ac
+      void (async () => {
+        const status = await inspectAuthStatus({ dshHome: options.dshHome })
+        dispatch({
+          type: "set_login_dialog",
+          dialog: {
+            open: true,
+            step: "oauth-waiting",
+            accountSignedIn: status.accountSignedIn,
+            apiKeyConfigured: status.apiKeyConfigured,
+            apiKeySource: status.apiKeySource,
+          },
+        })
+        try {
+          await runDeepSeekAccountLogin({
+            dshHome: options.dshHome,
+            signal: ac.signal,
+            onAuthorizeUrl: (authorizeUrl) => {
+              if (!state.loginDialog.open) return
+              dispatch({
+                type: "set_login_dialog",
+                dialog: {
+                  ...state.loginDialog,
+                  step: "oauth-waiting",
+                  authorizeUrl,
+                },
+              })
+            },
+          })
+          dispatch({ type: "set_login_dialog", dialog: { open: false } })
+          dispatch({
+            type: "system_notice",
+            level: "info",
+            text: "Signed in to DeepSeek Account (credentials saved to ~/.dsh/.credentials.yaml, 0600).",
+          })
+          await switchModelRoute("deepseek-account", "deepseek-flash")
+        } catch (error) {
+          if (ac.signal.aborted) return
+          const refreshed = await inspectAuthStatus({ dshHome: options.dshHome })
+          dispatch({
+            type: "set_login_dialog",
+            dialog: {
+              open: true,
+              step: "menu",
+              accountSignedIn: refreshed.accountSignedIn,
+              apiKeyConfigured: refreshed.apiKeyConfigured,
+              apiKeySource: refreshed.apiKeySource,
+              error: `Sign-in failed: ${error instanceof Error ? error.message : String(error)}`,
+            },
+          })
+        } finally {
+          if (oauthAbort === ac) oauthAbort = undefined
+        }
+      })()
+    },
+    startApiKeyLogin: () => {
+      void (async () => {
+        const status = await inspectAuthStatus({ dshHome: options.dshHome })
+        dispatch({
+          type: "set_login_dialog",
+          dialog: {
+            open: true,
+            step: "api-key",
+            accountSignedIn: status.accountSignedIn,
+            apiKeyConfigured: status.apiKeyConfigured,
+            apiKeySource: status.apiKeySource,
+          },
+        })
+      })()
+    },
+    submitApiKey: (apiKey: string) => {
+      void (async () => {
+        try {
+          await saveApiKey(apiKey, { dshHome: options.dshHome })
+          dispatch({ type: "set_login_dialog", dialog: { open: false } })
+          dispatch({
+            type: "system_notice",
+            level: "info",
+            text: "Saved DEEPSEEK_API_KEY to ~/.dsh/.credentials.yaml (0600).",
+          })
+          await switchModelRoute("deepseek-official", state.model || "deepseek-flash")
+        } catch (error) {
+          const status = await inspectAuthStatus({ dshHome: options.dshHome })
+          dispatch({
+            type: "set_login_dialog",
+            dialog: {
+              open: true,
+              step: "api-key",
+              accountSignedIn: status.accountSignedIn,
+              apiKeyConfigured: status.apiKeyConfigured,
+              apiKeySource: status.apiKeySource,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          })
+        }
+      })()
+    },
+    useLoginProvider: (provider: "deepseek-account" | "deepseek-official") => {
+      dispatch({ type: "set_login_dialog", dialog: { open: false } })
+      const nextModel =
+        provider === "deepseek-account" ? "deepseek-flash" : state.model || "deepseek-flash"
+      void switchModelRoute(provider, nextModel)
+    },
+    signOutAccount: () => {
+      void (async () => {
+        await clearAccountGrant({ dshHome: options.dshHome })
+        dispatch({ type: "set_login_dialog", dialog: { open: false } })
+        dispatch({
+          type: "system_notice",
+          level: "info",
+          text: "Signed out of DeepSeek Account (removed grant from ~/.dsh/.credentials.yaml).",
+        })
+      })()
+    },
+    closeLoginDialog: () => {
+      oauthAbort?.abort(new Error("Sign-in cancelled"))
+      oauthAbort = undefined
+      dispatch({ type: "set_login_dialog", dialog: { open: false } })
+    },
     toggleThinking: () => dispatch({ type: "toggle_thinking" }),
     toggleTools: () => dispatch({ type: "toggle_tools" }),
     quit: () => {
       if (shuttingDown) return
       shuttingDown = true
+      oauthAbort?.abort(new Error("Exiting dsh-tui"))
+      oauthAbort = undefined
       for (const [id, resolver] of approvalResolvers) {
         approvalResolvers.delete(id)
         resolver({ outcome: "cancelled" })
