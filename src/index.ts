@@ -15,6 +15,14 @@ import {
   pickLatestSession,
   resolveWorkspaceTarget,
 } from "./config/index.ts"
+import {
+  ensureDaemonRunning,
+  getRunningDaemonStatus,
+  resolveDaemonSocketPath,
+  SocketHarnessClient,
+  stopRunningDaemon,
+  type EnsureDaemonOptions,
+} from "./daemon/index.ts"
 import { startTuiApp } from "./ui/index.ts"
 
 export const VERSION = "0.1.0"
@@ -27,6 +35,7 @@ export interface CliOptions {
   listSessions: boolean
   json: boolean
   continueLatest: boolean
+  daemonAction?: "status" | "stop"
   bin: string
   url?: string
   token?: string
@@ -50,16 +59,18 @@ export function formatHelp(): string {
     "  dsh-tui sessions [--json]      List persisted sessions and exit",
     "  dsh-tui ls [--json]            Alias for 'dsh-tui sessions'",
     "  dsh-tui resume [session-id]    Resume latest session (or specific session-id)",
+    "  dsh-tui daemon status [--json] Show background daemon status",
+    "  dsh-tui daemon stop            Stop the background daemon",
     "",
     "Options:",
     "  -c, --continue         Resume the most recently updated session",
     "  --latest               Alias for --continue",
     "  --list-sessions        List persisted sessions and exit",
-    "  --json                 Output JSON (with sessions / ls / --list-sessions)",
+    "  --json                 Output JSON (with sessions / ls / daemon status)",
     "  --mock                 Run with built-in mock dsh runtime (no dsh install required)",
     "  --url <url>            Attach to an HTTP JSON-RPC dsh bridge (or set DSH_URL)",
     "  --token <token>        Bearer token for --url authentication (or set DSH_TOKEN)",
-    "  --spawn                Skip daemon detection and directly spawn dsh --profile sdk",
+    "  --no-detach, --spawn   Run dsh --profile sdk directly on stdio (do not use background daemon)",
     "  --bin <path>           Path to dsh executable (or set DSH_BIN; auto-discovers ~/.local/share/dsh/...)",
     "  --profile <name>       dsh profile to boot (default: sdk)",
     "  --cwd <dir>            Working directory for the session (default: current directory)",
@@ -78,6 +89,7 @@ export function formatHelp(): string {
     "  dsh-tui sessions",
     "  dsh-tui --continue",
     "  dsh-tui resume my-session",
+    "  dsh-tui daemon status",
     "  dsh-tui --mock",
   ].join("\n")
 }
@@ -117,10 +129,23 @@ export function parseCliArgs(
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
-    // Positional subcommands: sessions, ls, resume [id]
+    // Positional subcommands: sessions, ls, resume [id], daemon status|stop
     if (i === 0 && (arg === "sessions" || arg === "ls")) {
       opts.listSessions = true
       continue
+    }
+    if (i === 0 && arg === "daemon") {
+      const sub = argv[i + 1]
+      if (sub === "status" || sub === "stop") {
+        opts.daemonAction = sub
+        i += 1
+        continue
+      }
+      if (sub === undefined || sub.startsWith("-")) {
+        opts.daemonAction = "status"
+        continue
+      }
+      throw new Error(`Unknown daemon subcommand: ${sub} (expected 'status' or 'stop')`)
     }
     if (i === 0 && arg === "resume") {
       opts.resume = true
@@ -147,6 +172,7 @@ export function parseCliArgs(
         opts.mock = true
         break
       case "--spawn":
+      case "--no-detach":
         opts.spawn = true
         break
       case "--list-sessions":
@@ -221,7 +247,15 @@ export function parseCliArgs(
   return opts
 }
 
-async function resolveClient(options: CliOptions): Promise<{
+export interface ResolveClientDeps {
+  detectWeb?: typeof detectRunningDsh
+  ensureDaemon?: (options: EnsureDaemonOptions) => Promise<{ socketPath: string; started: boolean }>
+}
+
+export async function resolveClient(
+  options: CliOptions,
+  deps: ResolveClientDeps = {},
+): Promise<{
   client: HarnessClientLike
   clientFactory: () => HarnessClientLike
   connectionMode: string
@@ -253,9 +287,14 @@ async function resolveClient(options: CliOptions): Promise<{
 
   let startupNotice: string | undefined
   let connectionMode = "sdk-stdio"
+  let webHostPort: string | undefined
+
+  const resolvedBin = resolveDshBinary({ explicitBin: options.bin })
+  const detectWeb = deps.detectWeb ?? detectRunningDsh
+  const ensureDaemon = deps.ensureDaemon ?? ensureDaemonRunning
 
   if (!options.spawn) {
-    const probe = await detectRunningDsh({ url: DEFAULT_DSH_WEB_URL })
+    const probe = await detectWeb({ url: DEFAULT_DSH_WEB_URL })
     if (probe.detected) {
       if (probe.kind === "http-jsonrpc") {
         const factory = (): HarnessClientLike =>
@@ -266,14 +305,37 @@ async function resolveClient(options: CliOptions): Promise<{
           connectionMode: `attached:${probe.hostPort}`,
         }
       }
-      // `dsh --profile web` is running on 127.0.0.1:3080 (authenticated Typert WS).
-      // Spawning `dsh --profile sdk` shares the exact same ~/.dsh session store & credentials.
-      connectionMode = `sdk-stdio · web:${probe.hostPort}`
-      startupNotice = `Detected running dsh web daemon at ${probe.url} — connected via dsh --profile sdk sharing the same ~/.dsh session store.`
+      webHostPort = probe.hostPort
+    }
+
+    // Detach by default: connect to (or auto-start) the lightweight background dsh-tui daemon
+    // so turns keep running even after quitting dsh-tui and even when dsh web is not running.
+    try {
+      const { socketPath, started } = await ensureDaemon({
+        bin: resolvedBin,
+        profile: options.profile,
+        cwd: options.cwd,
+        patches: options.patches,
+        ...(options.dshHome ? { dshHome: options.dshHome } : {}),
+      })
+      const factory = (): HarnessClientLike => new SocketHarnessClient(socketPath)
+      const mode = webHostPort ? `daemon · web:${webHostPort}` : "daemon"
+      const notice = started
+        ? "Started detached background daemon — quitting dsh-tui leaves active turns running (reattach with `dsh-tui -c`)."
+        : "Attached to running background daemon — quitting dsh-tui detaches cleanly."
+      return {
+        client: factory(),
+        clientFactory: factory,
+        connectionMode: mode,
+        startupNotice: notice,
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      connectionMode = webHostPort ? `sdk-stdio · web:${webHostPort}` : "sdk-stdio"
+      startupNotice = `Background daemon unavailable (${reason}); fell back to direct dsh --profile sdk.`
     }
   }
 
-  const resolvedBin = resolveDshBinary({ explicitBin: options.bin })
   const factory = (): HarnessClientLike =>
     new SubprocessHarnessClient({
       bin: resolvedBin,
@@ -312,6 +374,38 @@ export async function main(): Promise<void> {
     return
   }
 
+  if (options.daemonAction === "status") {
+    const socketPath = resolveDaemonSocketPath(options.dshHome)
+    const status = await getRunningDaemonStatus({ socketPath })
+    if (options.json) {
+      console.log(JSON.stringify({ running: status !== null, socketPath, status }, null, 2))
+    } else if (!status) {
+      console.log(`dsh-tui daemon is not running (${socketPath}).`)
+    } else {
+      const sessions = Array.isArray(status.activeSessions) ? status.activeSessions : []
+      console.log(
+        [
+          `dsh-tui daemon: running (pid ${String(status.pid ?? "?")})`,
+          `socket:         ${socketPath}`,
+          `clients:        ${String(status.connectedClients ?? 0)}`,
+          `sessions:       ${sessions.length}`,
+        ].join("\n"),
+      )
+    }
+    return
+  }
+
+  if (options.daemonAction === "stop") {
+    const socketPath = resolveDaemonSocketPath(options.dshHome)
+    const stopped = await stopRunningDaemon({ socketPath })
+    console.log(
+      stopped
+        ? `Stopped dsh-tui daemon (${socketPath}).`
+        : `dsh-tui daemon is not running (${socketPath}).`,
+    )
+    return
+  }
+
   if (options.listSessions) {
     const sessions = await listPersistedSessions({ dshHome: options.dshHome })
     if (options.json) {
@@ -324,17 +418,33 @@ export async function main(): Promise<void> {
 
   let extraNotice: string | undefined
   if (options.continueLatest && !options.session) {
-    const sessions = await listPersistedSessions({ dshHome: options.dshHome })
-    const latest = pickLatestSession(sessions)
-    if (latest) {
-      options.session = latest.id
-      options.resume = true
-      if (!options.workspace && latest.cwd) {
-        options.cwd = latest.cwd
+    // Prefer an actively running session in the background daemon (even before disk flush)
+    if (!options.mock && !options.spawn) {
+      const daemonStatus = await getRunningDaemonStatus({ dshHome: options.dshHome })
+      const activeList = Array.isArray(daemonStatus?.activeSessions)
+        ? (daemonStatus.activeSessions as Array<{ sessionId?: string; status?: string }>)
+        : []
+      const runningSession = activeList.find(
+        (s) => s.status === "running" && typeof s.sessionId === "string" && s.sessionId.length > 0,
+      )
+      if (runningSession?.sessionId) {
+        options.session = runningSession.sessionId
+        options.resume = true
       }
-    } else {
-      options.resume = false
-      extraNotice = "No previous sessions found — started a fresh session."
+    }
+    if (!options.session) {
+      const sessions = await listPersistedSessions({ dshHome: options.dshHome })
+      const latest = pickLatestSession(sessions)
+      if (latest) {
+        options.session = latest.id
+        options.resume = true
+        if (!options.workspace && latest.cwd) {
+          options.cwd = latest.cwd
+        }
+      } else {
+        options.resume = false
+        extraNotice = "No previous sessions found — started a fresh session."
+      }
     }
   }
 

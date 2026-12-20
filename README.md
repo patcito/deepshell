@@ -41,18 +41,22 @@ In `--mock` mode, include **`run`** or **`test`** in a prompt to trigger an inte
 node src/index.ts
 ```
 
-On startup (unless `--mock` or `--spawn` is passed), `dsh-tui`:
-1. **Probes for an already-running `dsh` daemon** on `http://127.0.0.1:3080` (or `--url` / `DSH_URL`).
+On startup (unless `--mock` or `--no-detach` / `--spawn` is passed), `dsh-tui`:
+1. **Attaches to (or auto-starts) a lightweight detached background daemon** over an owner-only Unix domain socket (`~/.dsh/run/dsh-tui-daemon.sock`, `0600`) wrapping `dsh --profile sdk`:
+   - Quitting `dsh-tui` (`Ctrl+C` / `/quit`) **detaches cleanly** without killing `dsh` or cancelling in-flight turns — even when `dsh web` is not running.
+   - Reattaching with `dsh-tui -c` / `dsh-tui resume` replays buffered events for active turns immediately.
+   - If the background daemon cannot start, `dsh-tui` falls back cleanly to direct `dsh --profile sdk` over stdio (`[sdk-stdio]`).
    - If an HTTP JSON-RPC bridge is reachable (or `--url` / `DSH_URL` is set), `dsh-tui` attaches directly over HTTP (`[attached:<host:port>]`).
-   - If `dsh --profile web` is already running on `127.0.0.1:3080`, `dsh-tui` detects it (`[sdk-stdio · web:127.0.0.1:3080]`) and launches `dsh --profile sdk`, which shares the exact same `~/.dsh` session store and credentials.
 2. **Auto-discovers the `dsh` binary** in order: `--bin`, `DSH_BIN`, `PATH`, `~/.local/share/dsh/node_modules/.bin/dsh`, `~/.local/bin/dsh`, `/usr/local/bin/dsh`, `/opt/homebrew/bin/dsh`.
 
-List or resume existing persisted sessions from CLI:
+List/resume sessions or manage the background daemon from CLI:
 
 ```bash
 dsh-tui sessions            # or: dsh-tui ls / dsh-tui --list-sessions [--json]
 dsh-tui --continue          # or: dsh-tui -c / dsh-tui --latest / dsh-tui resume
 dsh-tui resume <session-id> # or: dsh-tui --session <session-id> --resume
+dsh-tui daemon status       # inspect running background daemon (--json supported)
+dsh-tui daemon stop         # stop the background daemon
 ```
 
 ### CLI Options
@@ -60,14 +64,15 @@ dsh-tui resume <session-id> # or: dsh-tui --session <session-id> --resume
 ```
 sessions | ls          List persisted sessions and exit
 resume [session-id]    Resume latest session (or specific session-id)
+daemon status|stop     Inspect or stop the detached background daemon
 -c, --continue         Resume the most recently updated session
 --latest               Alias for --continue
 --list-sessions        List persisted sessions and exit
---json                 Output JSON (with sessions / ls / --list-sessions)
+--json                 Output JSON (with sessions / ls / daemon status)
 --mock                 Run with built-in mock dsh runtime (no dsh install required)
 --url <url>            Attach to an HTTP JSON-RPC dsh bridge (or set DSH_URL)
 --token <token>        Bearer token for --url authentication (or set DSH_TOKEN)
---spawn                Skip daemon detection and directly spawn dsh --profile sdk
+--no-detach, --spawn   Run dsh --profile sdk directly on stdio (skip background daemon)
 --bin <path>           Path to dsh executable (or set DSH_BIN; auto-discovers ~/.local/share/dsh/...)
 --profile <name>       dsh profile to boot (default: sdk)
 --cwd <dir>            Working directory for the session (default: current directory)
@@ -97,7 +102,7 @@ resume [session-id]    Resume latest session (or specific session-id)
 | `y` / `n` / `c` / `Esc` | Allow once / Reject / Cancel in approval modal (or `↑`/`↓` + `Enter`) |
 | `Esc` | Dismiss active modal, autocomplete popup, or below-prompt list drawer |
 | `Tab` | Move focus between input and transcript scroll area (or complete `/` command) |
-| `Ctrl+C` | Gracefully shut down `dsh` and quit |
+| `Ctrl+C` | Detach cleanly from the background daemon (leaving active turns running) and quit |
 
 ## Slash Commands
 
