@@ -245,6 +245,8 @@ describe("state reducer", () => {
     assert.deepEqual(parseLocalSlashCommand("/toggle-thinking"), { kind: "toggle-thinking" })
     assert.deepEqual(parseLocalSlashCommand("/toggle-tools"), { kind: "toggle-tools" })
     assert.deepEqual(parseLocalSlashCommand("/cwd /tmp"), { kind: "cwd", path: "/tmp" })
+    assert.deepEqual(parseLocalSlashCommand("/detach"), { kind: "detach" })
+    assert.deepEqual(parseLocalSlashCommand("/detach 2"), { kind: "detach", index: 2 })
     assert.deepEqual(parseLocalSlashCommand("/clear"), { kind: "clear" })
     assert.deepEqual(parseLocalSlashCommand("/quit"), { kind: "quit" })
     // Native dsh commands & side questions return null so they go directly to session/query

@@ -539,7 +539,11 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       }
 
       case "detach":
-        dispatch({ type: "clear_attachments" })
+        if (cmd.index !== undefined) {
+          dispatch({ type: "remove_attachment", index: cmd.index })
+        } else {
+          dispatch({ type: "clear_attachments" })
+        }
         return true
 
       case "mode": {
@@ -776,7 +780,8 @@ export async function startTuiApp(options: StartTuiAppOptions): Promise<void> {
       if (value) dispatch({ type: "record_history", value })
       dispatch({ type: "set_draft", value: "" })
       void (async () => {
-        if (value && queuedAttachments.length === 0 && (await handleSlashCommand(value))) return
+        // Always intercept local TUI slash commands (like /detach, /attach, /help) even when attachments are queued!
+        if (value && (await handleSlashCommand(value))) return
         await sendQueryToRuntime(value, true, queuedAttachments)
       })()
     },

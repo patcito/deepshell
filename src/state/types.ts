@@ -183,6 +183,7 @@ export type TuiAction =
   | { type: "drawer_move"; delta: -1 | 1 }
   | { type: "drawer_update_items"; items: readonly BelowPromptDrawerItem[]; subtitle?: string }
   | { type: "add_attachments"; attachments: readonly PendingAttachment[] }
+  | { type: "remove_attachment"; index: number }
   | { type: "clear_attachments" }
   | { type: "set_permission_mode"; mode: PermissionMode }
   | { type: "set_plan_mode"; active: boolean }
@@ -203,7 +204,7 @@ export type LocalSlashCommand =
       title?: string
     }
   | { kind: "attach"; path?: string }
-  | { kind: "detach" }
+  | { kind: "detach"; index?: number }
   | { kind: "mode"; target?: string }
   | { kind: "permission"; target?: string }
   | { kind: "model"; target?: string }

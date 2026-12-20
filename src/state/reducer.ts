@@ -130,8 +130,15 @@ export function parseLocalSlashCommand(raw: string): LocalSlashCommand | null {
     }
     case "/attach":
       return { kind: "attach", ...(arg ? { path: arg } : {}) }
-    case "/detach":
+    case "/detach": {
+      if (arg) {
+        const parsed = Number.parseInt(arg, 10)
+        if (Number.isSafeInteger(parsed) && parsed >= 1) {
+          return { kind: "detach", index: parsed }
+        }
+      }
       return { kind: "detach" }
+    }
     case "/mode":
       return { kind: "mode", ...(arg ? { target: arg } : {}) }
     case "/permission":
@@ -786,6 +793,23 @@ export function reduceState(state: TuiState, action: TuiAction): TuiState {
         ...state,
         pendingAttachments: next,
         statusMessage: `Attached ${action.attachments.map((a) => a.name).join(", ")} (${next.length} total)`,
+      }
+    }
+
+    case "remove_attachment": {
+      const idx = action.index - 1
+      if (idx < 0 || idx >= state.pendingAttachments.length) {
+        return {
+          ...state,
+          statusMessage: `No attachment #${action.index} (have ${state.pendingAttachments.length})`,
+        }
+      }
+      const removed = state.pendingAttachments[idx]!
+      const next = state.pendingAttachments.filter((_, i) => i !== idx)
+      return {
+        ...state,
+        pendingAttachments: next,
+        statusMessage: `Detached ${removed.name} (${next.length} remaining)`,
       }
     }
 

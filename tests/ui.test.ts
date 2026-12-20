@@ -2,7 +2,12 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createTestApp } from "tui"
 import type { ApprovalOutcome, SdkUserQuestionResult } from "../src/protocol/index.ts"
-import { createInitialState, reduceState, type TuiState } from "../src/state/index.ts"
+import {
+  createInitialState,
+  parseLocalSlashCommand,
+  reduceState,
+  type TuiState,
+} from "../src/state/index.ts"
 import { createKeyHandler, createView, dshTheme, type TuiController } from "../src/ui/index.ts"
 
 function setupUiTest() {
@@ -501,5 +506,103 @@ describe("vercel-labs/tui view & interactions", () => {
     ctx.app.type("Inspect these")
     ctx.app.press("enter")
     assert.equal(ctx.getState().pendingAttachments.length, 0)
+  })
+
+  it("intercepts /detach locally even when attachments are queued (never forwards to dsh)", () => {
+    let state = createInitialState({
+      sessionId: "sess-detach",
+      cwd: "/workspace",
+      provider: "deepseek-account",
+      model: "deepseek-flash",
+      mock: true,
+    })
+    state = reduceState(state, {
+      type: "connected",
+      serverInfo: { name: "deepseek-harness-sdk-runtime", version: "0.3.0-rc.4-mock" },
+    })
+    state = reduceState(state, {
+      type: "add_attachments",
+      attachments: [
+        {
+          id: "a1",
+          kind: "image",
+          name: "one.png",
+          mimeType: "image/png",
+          sizeBytes: 100,
+          dataBase64: "AA==",
+        },
+        {
+          id: "a2",
+          kind: "file",
+          name: "two.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 200,
+          path: "/tmp/two.pdf",
+        },
+      ],
+    })
+
+    const queriesSent: string[] = []
+    const controller: TuiController = {
+      getState: () => state,
+      setDraft: (value) => {
+        state = reduceState(state, { type: "set_draft", value })
+      },
+      submitInput: (value) => {
+        state = reduceState(state, { type: "set_draft", value: "" })
+        const cmd = parseLocalSlashCommand(value)
+        if (cmd?.kind === "detach") {
+          state =
+            cmd.index !== undefined
+              ? reduceState(state, { type: "remove_attachment", index: cmd.index })
+              : reduceState(state, { type: "clear_attachments" })
+          return
+        }
+        queriesSent.push(value)
+      },
+      resolveApproval: () => {},
+      resolveQuestion: () => {},
+      selectSession: () => {},
+      closeSessionsDialog: () => {},
+      selectMode: () => {},
+      cycleMode: () => {},
+      closeModeDialog: () => {},
+      selectModel: () => {},
+      closeModelDialog: () => {},
+      startOAuthLogin: () => {},
+      startApiKeyLogin: () => {},
+      submitApiKey: () => {},
+      useLoginProvider: () => {},
+      signOutAccount: () => {},
+      closeLoginDialog: () => {},
+      closeDrawer: () => {},
+      setDrawerFilter: () => {},
+      moveDrawerSelection: () => {},
+      activateDrawerItem: () => {},
+      toggleThinking: () => {},
+      toggleTools: () => {},
+      quit: () => {},
+    }
+
+    const app = createTestApp({
+      columns: 100,
+      rows: 30,
+      theme: dshTheme,
+      view: createView(controller),
+      keys: createKeyHandler(controller),
+    })
+
+    // /detach 1 removes only the first attachment and never calls query
+    app.type("/detach 1")
+    app.press("enter")
+    assert.equal(queriesSent.length, 0)
+    assert.equal(state.pendingAttachments.length, 1)
+    assert.equal(state.pendingAttachments[0]?.name, "two.pdf")
+
+    // Bare /detach removes remaining attachments and never calls query
+    app.type("/detach")
+    app.press("enter")
+    assert.equal(queriesSent.length, 0)
+    assert.equal(state.pendingAttachments.length, 0)
   })
 })
