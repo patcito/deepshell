@@ -1,0 +1,134 @@
+# dsh-tui
+
+Native terminal UI for [DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai/deepseek-harness), built with TypeScript and [`vercel-labs/tui`](https://github.com/vercel-labs/tui).
+
+## Features
+
+- **Zero-drift `dsh` SDK protocol (`0.3.0-rc.4`)**: Speaks newline-delimited JSON-RPC 2.0 over `stdio` to `dsh --profile sdk`, pinned to `deepseek-ai/deepseek-harness` commit [`9e7a0955`](https://github.com/deepseek-ai/deepseek-harness/commit/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b).
+- **Rich Markdown & Reasoning Transcript**: Renders assistant replies via `vercel-labs/tui`'s `createMarkdown` layout engine, with collapsible reasoning/thinking blocks and tool-call cards.
+- **Interactive Tool Approval & User Question Modals**: Handles server-to-client `approval/request` (`allowed-once` / `rejected` / `cancelled`) and `user-question/ask` requests directly inside the TUI.
+- **Built-in `--mock` Demo Mode**: Try the full TUI, tool cards, Markdown rendering, and interactive approval modals immediately without installing `dsh`.
+- **Headless UI & Protocol Test Suite**: Verified with `node --test` and `vercel-labs/tui`'s `createTestApp`.
+
+## Requirements
+
+- **Node.js 24+** (native TypeScript execution via `node src/index.ts`).
+- Optional: `dsh` installed on `PATH` (or passed via `--bin`) for live sessions.
+
+> **Note on `npx tui build` (`scriptc`)**: `dsh-tui` spawns and drives the `dsh` subprocess over `node:child_process` and `node:stream` stdio pipes, which are outside `scriptc`'s current native compilation subset. Running directly on Node.js 24+ (`node src/index.ts` or `npm start`) is the primary execution path.
+
+## Quickstart
+
+```bash
+git clone https://github.com/patcito/dsh-tui.git
+cd dsh-tui
+npm install
+```
+
+### Try immediately with `--mock`
+
+```bash
+npm run demo
+# or:
+node src/index.ts --mock
+```
+
+In `--mock` mode, include **`run`** or **`test`** in a prompt to trigger an interactive `approval/request` modal.
+
+### Connect to a live `dsh` runtime
+
+```bash
+node src/index.ts --bin dsh --profile sdk --model deepseek-v4-flash
+```
+
+Resume an existing persisted session:
+
+```bash
+node src/index.ts --session <session-id> --resume
+```
+
+### CLI Options
+
+```
+--mock                 Run with built-in mock dsh runtime (no dsh install required)
+--bin <path>           Path to dsh executable (default: dsh)
+--profile <name>       dsh profile to boot (default: sdk)
+--cwd <dir>            Working directory for the session (default: current directory)
+--provider <id>        LLM provider route (default: deepseek-official)
+--model <name>         Model id (default: deepseek-v4-flash)
+--session <id>         Explicit session id to use or resume
+--resume               Call session/resume for --session before prompting
+--dsh-home <dir>       Override DSH_HOME for the dsh subprocess
+--patch <file>         Additional Cordis patch file (repeatable)
+-h, --help             Show help
+-v, --version          Show version
+```
+
+## Keybindings
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Send prompt or slash command |
+| `Shift+Enter` | Insert newline in prompt input |
+| `Ctrl+T` | Toggle reasoning/thinking blocks |
+| `Ctrl+O` | Toggle tool-call cards |
+| `y` / `n` / `c` / `Esc` | Allow once / Reject / Cancel in approval modal (or `↑`/`↓` + `Enter`) |
+| `Tab` | Move focus between input and transcript scroll area |
+| `Ctrl+C` | Gracefully shut down `dsh` and quit |
+
+## Slash Commands
+
+| Command | Description |
+| --- | --- |
+| `/help` | Show local TUI commands |
+| `/new` | Start a new session |
+| `/sessions` | Open the session switcher modal |
+| `/toggle-thinking` | Show or hide reasoning blocks |
+| `/toggle-tools` | Show or hide tool-call cards |
+| `/cwd [path]` | Show or update the session working directory via `session/working-directory/{get,set}` |
+| `/clear` | Clear the local transcript viewport |
+| `/quit` (`/exit`) | Shut down `dsh` and exit |
+
+Any other `/command` (such as native `dsh` commands like `/compact` or `/plan`) is forwarded directly to `dsh` via `session/query`.
+
+## Protocol Implementation (`deepseek-ai/deepseek-harness`)
+
+Pinned to `deepseek-ai/deepseek-harness` commit `9e7a0955611d0ce6ad198b8b750cbb90ee1d120b` (`@deepseek-ai/dsh-sdk-protocol@0.3.0-rc.4`).
+
+- **Transport**: Newline-delimited JSON-RPC 2.0 over `stdio` (`dsh --profile sdk`).
+- **Client → Server Requests**:
+  - `initialize` (with `approvalRequests: true`, `capabilities: { userQuestions: true }`)
+  - `session/query`, `session/prompt`, `session/resume`, `session/wait`
+  - `session/working-directory/get`, `session/working-directory/set`
+  - `shutdown`
+- **Server → Client Notifications**:
+  - `session.event` (`turn/start`, `turn/end`, `step/start`, `step/end`, `user/message`, `assistant/message`, `tool/call`, `tool/result`, `command/run`, `command/done`, `session/title`, `working-directory/change`)
+  - `session.status` (`idle` | `running`)
+  - `session.query.completed`
+  - `subagent.started`, `subagent.finished`
+  - `user-question.cancelled`
+- **Server → Client Interactive Requests**:
+  - `approval/request` → `{ outcome: "allowed-once" | "rejected" | "cancelled" }`
+  - `user-question/ask` → `{ answers: [...] } | { cancelled: true }`
+
+## Architecture
+
+```
+src/
+├── protocol/   # Exact JSON-RPC 2.0 line transport + dsh SDK wire types
+├── client/     # Subprocess driver (`dsh --profile sdk`) + `--mock` demo client
+├── state/      # Pure immutable TUI state reducer & slash command parser
+├── ui/         # `vercel-labs/tui` immediate-mode view, modals, theme, and app runner
+└── index.ts    # CLI argument parser and entrypoint
+```
+
+## Development & Tests
+
+```bash
+npm run typecheck   # tsc --noEmit
+npm test            # node --test tests/*.test.ts
+```
+
+## License
+
+MIT

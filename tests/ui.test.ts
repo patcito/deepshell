@@ -1,0 +1,194 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { createTestApp } from "tui"
+import type { ApprovalOutcome, SdkUserQuestionResult } from "../src/protocol/index.ts"
+import { createInitialState, reduceState, type TuiState } from "../src/state/index.ts"
+import { createKeyHandler, createView, dshTheme, type TuiController } from "../src/ui/index.ts"
+
+function setupUiTest() {
+  let state: TuiState = createInitialState({
+    sessionId: "sess-demo-01",
+    cwd: "/workspace/demo",
+    provider: "deepseek-official",
+    model: "deepseek-v4-flash",
+    mock: true,
+  })
+  state = reduceState(state, {
+    type: "connected",
+    serverInfo: { name: "deepseek-harness-sdk-runtime", version: "0.3.0-rc.4-mock" },
+  })
+
+  const submitted: string[] = []
+  const resolvedApprovals: Array<{ id: string; outcome: ApprovalOutcome }> = []
+  const resolvedQuestions: Array<{ requestId: string; result: SdkUserQuestionResult }> = []
+  let quitCalled = false
+
+  const controller: TuiController = {
+    getState: () => state,
+    setDraft: (value) => {
+      state = reduceState(state, { type: "set_draft", value })
+    },
+    submitInput: (value) => {
+      submitted.push(value)
+      state = reduceState(state, { type: "user_submitted", id: `u_${submitted.length}`, text: value })
+    },
+    resolveApproval: (id, outcome) => {
+      resolvedApprovals.push({ id, outcome })
+      state = reduceState(state, { type: "approval_resolved", id, outcome })
+    },
+    resolveQuestion: (requestId, result) => {
+      resolvedQuestions.push({ requestId, result })
+      state = reduceState(state, { type: "question_resolved", requestId, result })
+    },
+    selectSession: (sessionId) => {
+      state = reduceState(state, { type: "switch_session", sessionId })
+    },
+    closeSessionsDialog: () => {
+      state = reduceState(state, { type: "set_sessions_dialog", open: false })
+    },
+    toggleThinking: () => {
+      state = reduceState(state, { type: "toggle_thinking" })
+    },
+    toggleTools: () => {
+      state = reduceState(state, { type: "toggle_tools" })
+    },
+    quit: () => {
+      quitCalled = true
+    },
+  }
+
+  const app = createTestApp({
+    columns: 100,
+    rows: 30,
+    theme: dshTheme,
+    view: createView(controller),
+    keys: createKeyHandler(controller),
+  })
+
+  return {
+    app,
+    getState: () => state,
+    setState: (next: TuiState) => {
+      state = next
+      app.frame.redraw()
+      app.settle()
+    },
+    submitted,
+    resolvedApprovals,
+    resolvedQuestions,
+    wasQuitCalled: () => quitCalled,
+  }
+}
+
+describe("vercel-labs/tui view & interactions", () => {
+  it("renders header, welcome state, submits prompts, and toggles thinking/tools", () => {
+    const ctx = setupUiTest()
+    const initialScreen = ctx.app.screen().join("\n")
+    assert.match(initialScreen, /dsh-tui/)
+    assert.match(initialScreen, /\[mock\]/)
+    assert.match(initialScreen, /deepseek-v4-flash/)
+    assert.match(initialScreen, /ready/)
+
+    // Type and submit a prompt
+    ctx.app.type("Inspect protocol")
+    ctx.app.press("enter")
+    assert.deepEqual(ctx.submitted, ["Inspect protocol"])
+
+    // Inject a tool call + assistant reply with reasoning
+    let s = ctx.getState()
+    s = reduceState(s, {
+      type: "notification",
+      notification: {
+        method: "session.event",
+        params: {
+          sessionId: s.sessionId,
+          event: {
+            type: "tool/call",
+            seq: 1,
+            time: Date.now(),
+            data: { turn: 1, step: 1, callId: "c1", name: "workspace_search", arguments: '{"q":"protocol"}' },
+          },
+        },
+      },
+    })
+    s = reduceState(s, {
+      type: "notification",
+      notification: {
+        method: "session.event",
+        params: {
+          sessionId: s.sessionId,
+          event: {
+            type: "assistant/message",
+            seq: 2,
+            time: Date.now(),
+            data: {
+              turn: 1,
+              step: 1,
+              message: {
+                id: "a1",
+                role: "assistant",
+                content: [
+                  { type: "reasoning", text: "Deep internal chain of thought" },
+                  { type: "text", text: "Protocol looks clean." },
+                ],
+                source: { kind: "model", model: "deepseek-v4-flash" },
+              },
+              stream: [],
+            },
+          },
+        },
+      },
+    })
+    ctx.setState(s)
+
+    const withAll = ctx.app.screen().join("\n")
+    assert.match(withAll, /workspace_search/)
+    assert.match(withAll, /Deep internal chain of thought/)
+    assert.match(withAll, /Protocol looks clean\./)
+
+    // Ctrl+T hides thinking, Ctrl+O hides tools
+    ctx.app.press("ctrl+t")
+    ctx.app.press("ctrl+o")
+    const collapsed = ctx.app.screen().join("\n")
+    assert.match(collapsed, /reasoning hidden/)
+    assert.match(collapsed, /1 tool call hidden/)
+  })
+
+  it("renders interactive approval dialog and resolves on y / n / c", () => {
+    const ctx = setupUiTest()
+    ctx.setState(
+      reduceState(ctx.getState(), {
+        type: "approval_requested",
+        approval: {
+          id: "ap_1",
+          sessionId: "sess-demo-01",
+          toolName: "shell_exec",
+          callId: "call_99",
+          reason: "Run git status",
+        },
+      }),
+    )
+
+    const modalScreen = ctx.app.screen().join("\n")
+    assert.match(modalScreen, /Tool Approval: shell_exec/)
+    assert.match(modalScreen, /Run git status/)
+
+    ctx.app.press("y")
+    assert.deepEqual(ctx.resolvedApprovals, [{ id: "ap_1", outcome: "allowed-once" }])
+
+    // Second approval rejected via 'n'
+    ctx.setState(
+      reduceState(ctx.getState(), {
+        type: "approval_requested",
+        approval: {
+          id: "ap_2",
+          sessionId: "sess-demo-01",
+          toolName: "file_delete",
+          reason: "Delete temp file",
+        },
+      }),
+    )
+    ctx.app.press("n")
+    assert.deepEqual(ctx.resolvedApprovals[1], { id: "ap_2", outcome: "rejected" })
+  })
+})

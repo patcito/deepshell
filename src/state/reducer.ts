@@ -1,0 +1,602 @@
+import { randomUUID } from "node:crypto"
+import type { ContentBlock, SessionEvent, TokenUsage } from "../protocol/index.ts"
+import type {
+  LocalSlashCommand,
+  SessionSummary,
+  TokenTotals,
+  TranscriptEntry,
+  TuiAction,
+  TuiState,
+} from "./types.ts"
+
+export interface InitialStateOptions {
+  sessionId: string
+  cwd: string
+  provider: string
+  model: string
+  mock: boolean
+}
+
+export function createInitialState(options: InitialStateOptions): TuiState {
+  const now = Date.now()
+  return {
+    connection: "connecting",
+    serverInfo: null,
+    provider: options.provider,
+    model: options.model,
+    cwd: options.cwd,
+    mock: options.mock,
+    sessionId: options.sessionId,
+    sessionStatus: "idle",
+    sessions: [
+      {
+        id: options.sessionId,
+        cwd: options.cwd,
+        createdAt: now,
+        turnCount: 0,
+      },
+    ],
+    entries: [],
+    tokens: { input: 0, output: 0, cacheRead: 0, reasoning: 0, total: 0 },
+    showThinking: true,
+    showTools: true,
+    pendingApprovals: [],
+    pendingQuestions: [],
+    sessionsDialogOpen: false,
+    draft: "",
+    statusMessage: null,
+    lastError: null,
+  }
+}
+
+export const HELP_TEXT = [
+  "### Local TUI Commands",
+  "- `/help` — Show this help",
+  "- `/new` — Start a fresh session",
+  "- `/sessions` — Open the session switcher",
+  "- `/toggle-thinking` (`Ctrl+T`) — Show/hide reasoning blocks",
+  "- `/toggle-tools` (`Ctrl+O`) — Show/hide tool call cards",
+  "- `/cwd [path]` — Show or change the session working directory",
+  "- `/clear` — Clear the local transcript viewport",
+  "- `/quit` (`/exit`) — Shut down `dsh` and exit",
+  "",
+  "Any other `/command` is forwarded directly to `dsh` via `session/query`.",
+].join("\n")
+
+/**
+ * Parse TUI-local slash commands. Returns `null` if the input should be sent
+ * to `dsh` via `session/query` (including native `dsh` slash commands).
+ */
+export function parseLocalSlashCommand(raw: string): LocalSlashCommand | null {
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith("/")) return null
+  const [cmd, ...rest] = trimmed.split(/\s+/)
+  const arg = rest.join(" ").trim()
+  switch (cmd?.toLowerCase()) {
+    case "/help":
+      return { kind: "help" }
+    case "/new":
+      return { kind: "new" }
+    case "/sessions":
+      return { kind: "sessions" }
+    case "/toggle-thinking":
+    case "/thinking":
+      return { kind: "toggle-thinking" }
+    case "/toggle-tools":
+    case "/tools":
+      return { kind: "toggle-tools" }
+    case "/clear":
+      return { kind: "clear" }
+    case "/cwd":
+      return { kind: "cwd", ...(arg ? { path: arg } : {}) }
+    case "/quit":
+    case "/exit":
+      return { kind: "quit" }
+    default:
+      return null
+  }
+}
+
+function extractTextFromBlocks(blocks: readonly ContentBlock[]): string {
+  return blocks
+    .filter((b): b is { type: "text"; text: string } => b.type === "text")
+    .map((b) => b.text)
+    .join("\n")
+}
+
+function extractReasoningFromBlocks(blocks: readonly ContentBlock[]): string {
+  return blocks
+    .filter((b): b is { type: "reasoning"; text: string } => b.type === "reasoning")
+    .map((b) => b.text)
+    .join("\n")
+}
+
+function addTokenUsage(prev: TokenTotals, usage: TokenUsage | undefined): TokenTotals {
+  if (!usage) return prev
+  const input = prev.input + (usage.inputTokens ?? 0)
+  const output = prev.output + (usage.outputTokens ?? 0)
+  const cacheRead = prev.cacheRead + (usage.cacheReadTokens ?? 0)
+  const reasoning = prev.reasoning + (usage.reasoningTokens ?? 0)
+  const stepTotal = usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)
+  return {
+    input,
+    output,
+    cacheRead,
+    reasoning,
+    total: prev.total + stepTotal,
+  }
+}
+
+function bumpSessionTurn(sessions: readonly SessionSummary[], sessionId: string): readonly SessionSummary[] {
+  return sessions.map((s) => (s.id === sessionId ? { ...s, turnCount: s.turnCount + 1 } : s))
+}
+
+function setSessionTitle(
+  sessions: readonly SessionSummary[],
+  sessionId: string,
+  title: string,
+): readonly SessionSummary[] {
+  return sessions.map((s) => (s.id === sessionId ? { ...s, title } : s))
+}
+
+function makeSystemEntry(
+  level: "info" | "warn" | "error",
+  text: string,
+  time = Date.now(),
+): TranscriptEntry {
+  return {
+    kind: "system",
+    id: `sys_${randomUUID().slice(0, 8)}`,
+    level,
+    text,
+    time,
+  }
+}
+
+function reduceSessionEvent(state: TuiState, sessionId: string, event: SessionEvent): TuiState {
+  if (sessionId !== state.sessionId) {
+    return state
+  }
+
+  switch (event.type) {
+    case "turn/start": {
+      return {
+        ...state,
+        sessionStatus: "running",
+        sessions: bumpSessionTurn(state.sessions, sessionId),
+      }
+    }
+
+    case "turn/end": {
+      const reason = (event.data as { reason?: { kind?: string; error?: { message?: string } } })?.reason
+      const entries = [...state.entries]
+      if (reason?.kind === "error") {
+        const msg = reason.error?.message ?? "Turn failed with an unknown error"
+        entries.push(makeSystemEntry("error", `Turn error: ${msg}`, event.time))
+      } else if (reason?.kind === "aborted") {
+        entries.push(makeSystemEntry("warn", "Turn aborted.", event.time))
+      } else if (reason?.kind === "max-tokens") {
+        entries.push(makeSystemEntry("warn", "Turn reached max output tokens.", event.time))
+      }
+      return {
+        ...state,
+        entries,
+      }
+    }
+
+    case "user/message": {
+      const msg = event.data as { id?: string; content?: readonly ContentBlock[] }
+      const text = Array.isArray(msg?.content) ? extractTextFromBlocks(msg.content) : ""
+      if (!text) return state
+      // Avoid duplicating a user message we already optimistically appended on submit.
+      const lastUser = [...state.entries].reverse().find((e) => e.kind === "user")
+      if (lastUser && lastUser.kind === "user" && lastUser.text === text) {
+        return state
+      }
+      return {
+        ...state,
+        entries: [
+          ...state.entries,
+          {
+            kind: "user",
+            id: msg.id ?? `usr_${event.seq}`,
+            text,
+            time: event.time,
+          },
+        ],
+      }
+    }
+
+    case "tool/call": {
+      const data = event.data as { callId: string; name: string; arguments: string }
+      if (!data?.callId || !data?.name) return state
+      const existingIdx = state.entries.findIndex(
+        (e) => e.kind === "tool" && e.call.callId === data.callId,
+      )
+      if (existingIdx >= 0) return state
+      return {
+        ...state,
+        entries: [
+          ...state.entries,
+          {
+            kind: "tool",
+            id: `tool_${data.callId}`,
+            call: {
+              callId: data.callId,
+              name: data.name,
+              arguments: data.arguments ?? "",
+              status: "running",
+            },
+            time: event.time,
+          },
+        ],
+      }
+    }
+
+    case "tool/result": {
+      const data = event.data as {
+        message?: {
+          toolCallId?: string
+          isError?: boolean
+          content?: readonly ContentBlock[]
+        }
+        error?: { name?: string; code?: string; reason?: string }
+      }
+      const callId = data?.message?.toolCallId
+      if (!callId) return state
+      const output = Array.isArray(data.message?.content)
+        ? extractTextFromBlocks(data.message.content)
+        : ""
+      const isError = data.message?.isError === true || data.error !== undefined
+      const errorMessage = data.error?.reason ?? data.error?.name
+
+      let matched = false
+      const entries = state.entries.map((entry) => {
+        if (entry.kind === "tool" && entry.call.callId === callId) {
+          matched = true
+          return {
+            ...entry,
+            call: {
+              ...entry.call,
+              status: isError ? ("error" as const) : ("done" as const),
+              output,
+              ...(errorMessage ? { errorMessage } : {}),
+            },
+          }
+        }
+        return entry
+      })
+
+      if (!matched) {
+        entries.push({
+          kind: "tool",
+          id: `tool_${callId}`,
+          call: {
+            callId,
+            name: "tool",
+            arguments: "",
+            status: isError ? "error" : "done",
+            output,
+            ...(errorMessage ? { errorMessage } : {}),
+          },
+          time: event.time,
+        })
+      }
+
+      return { ...state, entries }
+    }
+
+    case "assistant/message": {
+      const data = event.data as {
+        message?: {
+          id?: string
+          content?: readonly ContentBlock[]
+          source?: { model?: string }
+        }
+        usage?: TokenUsage
+        interrupted?: true
+      }
+      const content = Array.isArray(data?.message?.content) ? data.message.content : []
+      const text = extractTextFromBlocks(content)
+      const reasoning = extractReasoningFromBlocks(content)
+      const tokens = addTokenUsage(state.tokens, data?.usage)
+      if (!text && !reasoning) {
+        return { ...state, tokens }
+      }
+      return {
+        ...state,
+        tokens,
+        entries: [
+          ...state.entries,
+          {
+            kind: "assistant",
+            id: data?.message?.id ?? `asst_${event.seq}`,
+            reasoning,
+            text,
+            ...(data?.interrupted ? { interrupted: true } : {}),
+            ...(data?.message?.source?.model ? { model: data.message.source.model } : {}),
+            time: event.time,
+          },
+        ],
+      }
+    }
+
+    case "command/done": {
+      const data = event.data as { kind?: "success" | "error"; text?: string }
+      if (!data?.text) return state
+      return {
+        ...state,
+        entries: [
+          ...state.entries,
+          makeSystemEntry(data.kind === "error" ? "error" : "info", data.text, event.time),
+        ],
+      }
+    }
+
+    case "session/title": {
+      const data = event.data as { title?: string }
+      if (typeof data?.title !== "string" || !data.title) return state
+      return {
+        ...state,
+        sessions: setSessionTitle(state.sessions, sessionId, data.title),
+      }
+    }
+
+    case "working-directory/change": {
+      const data = event.data as { cwd?: string }
+      if (typeof data?.cwd !== "string" || !data.cwd) return state
+      return { ...state, cwd: data.cwd }
+    }
+
+    default:
+      return state
+  }
+}
+
+export function reduceState(state: TuiState, action: TuiAction): TuiState {
+  switch (action.type) {
+    case "connected":
+      return {
+        ...state,
+        connection: "ready",
+        serverInfo: action.serverInfo,
+        lastError: null,
+        statusMessage: `Connected to ${action.serverInfo.name} v${action.serverInfo.version}`,
+      }
+
+    case "connection_error":
+      return {
+        ...state,
+        connection: "error",
+        lastError: action.message,
+        entries: [...state.entries, makeSystemEntry("error", action.message)],
+      }
+
+    case "runtime_exited":
+      return {
+        ...state,
+        connection: "closed",
+        sessionStatus: "idle",
+        lastError: action.message,
+        entries: [...state.entries, makeSystemEntry("warn", action.message)],
+      }
+
+    case "set_draft":
+      return { ...state, draft: action.value }
+
+    case "user_submitted":
+      return {
+        ...state,
+        draft: "",
+        entries: [
+          ...state.entries,
+          {
+            kind: "user",
+            id: action.id,
+            text: action.text,
+            time: action.time ?? Date.now(),
+          },
+        ],
+      }
+
+    case "notification": {
+      const { notification } = action
+      switch (notification.method) {
+        case "session.status":
+          if (notification.params.sessionId !== state.sessionId) return state
+          return { ...state, sessionStatus: notification.params.status }
+
+        case "session.event":
+          return reduceSessionEvent(state, notification.params.sessionId, notification.params.event)
+
+        case "session.query.completed": {
+          if (notification.params.sessionId !== state.sessionId) return state
+          const finalResp = notification.params.finalResponse?.trim()
+          if (!finalResp) return state
+          return {
+            ...state,
+            entries: [...state.entries, makeSystemEntry("info", finalResp)],
+          }
+        }
+
+        case "subagent.started": {
+          if (notification.params.parentSessionId !== state.sessionId) return state
+          return {
+            ...state,
+            entries: [
+              ...state.entries,
+              {
+                kind: "subagent",
+                id: `sub_${notification.params.childSessionId}`,
+                parentSessionId: notification.params.parentSessionId,
+                childSessionId: notification.params.childSessionId,
+                status: "running",
+                time: Date.now(),
+              },
+            ],
+          }
+        }
+
+        case "subagent.finished": {
+          if (notification.params.parentSessionId !== state.sessionId) return state
+          const summary = Array.isArray(notification.params.lastAssistantMessage)
+            ? extractTextFromBlocks(notification.params.lastAssistantMessage)
+            : undefined
+          let updated = false
+          const entries = state.entries.map((entry) => {
+            if (
+              entry.kind === "subagent" &&
+              entry.childSessionId === notification.params.childSessionId
+            ) {
+              updated = true
+              return {
+                ...entry,
+                status: notification.params.status,
+                stopReason: notification.params.stopReason,
+                ...(summary ? { summary } : {}),
+              }
+            }
+            return entry
+          })
+          if (!updated) {
+            entries.push({
+              kind: "subagent",
+              id: `sub_${notification.params.childSessionId}`,
+              parentSessionId: notification.params.parentSessionId,
+              childSessionId: notification.params.childSessionId,
+              status: notification.params.status,
+              stopReason: notification.params.stopReason,
+              ...(summary ? { summary } : {}),
+              time: Date.now(),
+            })
+          }
+          return { ...state, entries }
+        }
+
+        case "user-question.cancelled":
+          return {
+            ...state,
+            pendingQuestions: state.pendingQuestions.filter(
+              (q) => q.requestId !== notification.params.requestId,
+            ),
+          }
+
+        default:
+          return state
+      }
+    }
+
+    case "approval_requested":
+      return {
+        ...state,
+        pendingApprovals: [...state.pendingApprovals, action.approval],
+      }
+
+    case "approval_resolved": {
+      const target = state.pendingApprovals.find((a) => a.id === action.id)
+      const remaining = state.pendingApprovals.filter((a) => a.id !== action.id)
+      const notice = target
+        ? makeSystemEntry(
+            action.outcome === "allowed-once" ? "info" : "warn",
+            `Approval for ${target.toolName}: ${action.outcome}`,
+          )
+        : null
+      return {
+        ...state,
+        pendingApprovals: remaining,
+        entries: notice ? [...state.entries, notice] : state.entries,
+      }
+    }
+
+    case "question_requested":
+      return {
+        ...state,
+        pendingQuestions: [...state.pendingQuestions, action.question],
+      }
+
+    case "question_resolved":
+    case "question_cancelled":
+      return {
+        ...state,
+        pendingQuestions: state.pendingQuestions.filter((q) => q.requestId !== action.requestId),
+      }
+
+    case "toggle_thinking":
+      return {
+        ...state,
+        showThinking: !state.showThinking,
+        statusMessage: !state.showThinking ? "Reasoning blocks visible" : "Reasoning blocks hidden",
+      }
+
+    case "toggle_tools":
+      return {
+        ...state,
+        showTools: !state.showTools,
+        statusMessage: !state.showTools ? "Tool call cards visible" : "Tool call cards hidden",
+      }
+
+    case "clear_transcript":
+      return {
+        ...state,
+        entries: [],
+        statusMessage: "Transcript cleared",
+      }
+
+    case "new_session": {
+      const cwd = action.cwd ?? state.cwd
+      const exists = state.sessions.some((s) => s.id === action.sessionId)
+      const sessions: readonly SessionSummary[] = exists
+        ? state.sessions
+        : [
+            ...state.sessions,
+            { id: action.sessionId, cwd, createdAt: Date.now(), turnCount: 0 },
+          ]
+      return {
+        ...state,
+        sessionId: action.sessionId,
+        sessionStatus: "idle",
+        cwd,
+        sessions,
+        entries: [],
+        tokens: { input: 0, output: 0, cacheRead: 0, reasoning: 0, total: 0 },
+        sessionsDialogOpen: false,
+        statusMessage: `Started session ${action.sessionId}`,
+      }
+    }
+
+    case "switch_session": {
+      const target = state.sessions.find((s) => s.id === action.sessionId)
+      return {
+        ...state,
+        sessionId: action.sessionId,
+        sessionStatus: "idle",
+        cwd: target?.cwd ?? state.cwd,
+        entries: [],
+        sessionsDialogOpen: false,
+        statusMessage: `Switched to session ${action.sessionId}`,
+      }
+    }
+
+    case "set_sessions_dialog":
+      return { ...state, sessionsDialogOpen: action.open }
+
+    case "set_cwd":
+      return {
+        ...state,
+        cwd: action.cwd,
+        statusMessage: `Working directory: ${action.cwd}`,
+      }
+
+    case "system_notice":
+      return {
+        ...state,
+        entries: [
+          ...state.entries,
+          makeSystemEntry(action.level, action.text, action.time),
+        ],
+      }
+
+    case "set_status_message":
+      return { ...state, statusMessage: action.message }
+  }
+}
